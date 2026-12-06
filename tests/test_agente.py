@@ -429,3 +429,15 @@ def test_el_panel_del_laboratorio(ab):
     assert c.post("/api/agente/probar", json={"id": r["id"]}, headers=AUT).status_code == 400
     assert c.post("/api/agente/aplicar_variante", json={"id": r["id"]}, headers=AUT).status_code == 200
     assert ab.p.vol_cartera == 0.12
+
+
+def test_los_informes_del_agente_se_pueden_callar(ab):
+    enviados = []
+    ab.telegram = NS(enviar=lambda texto, **kw: enviados.append(texto) or True, configurado=True)
+    ab.asistente.cambiar_prefs({"telegram": {"agente": False}})
+    a = ab.agente
+    a._avisar({"titular": "Hola", "texto": "x", "propuestas": []})
+    assert enviados == []
+    ab.asistente.cambiar_prefs({"telegram": {"agente": True}})
+    a._avisar({"titular": "Hola", "texto": "x", "propuestas": []})
+    assert len(enviados) == 1

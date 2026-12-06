@@ -27,7 +27,7 @@ from bot import config
 log = logging.getLogger("jorge.telegram")
 
 NIVELES = ("todas", "importantes", "fuertes")          # qué avisos de patrones salen fuera
-PREFS = {"activo": True, "nivel": "importantes", "operaciones": True, "resumen": True}
+PREFS = {"activo": True, "nivel": "importantes", "operaciones": True, "resumen": True, "agente": True}
 HORA_RESUMEN_UTC = 12
 _PASA = {"todas": ("alta", "media", "baja"), "importantes": ("alta", "media"), "fuertes": ("alta",)}
 _COLOR = {"alta": "🔴", "media": "🟠", "baja": "⚪"}

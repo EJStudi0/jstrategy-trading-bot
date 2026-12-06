@@ -269,6 +269,8 @@ export interface PrefsTelegram {
   nivel: "todas" | "importantes" | "fuertes";
   operaciones: boolean;
   resumen: boolean;
+  /** Los informes del agente (Claude). */
+  agente?: boolean;
 }
 
 /** Clave de Claude para el agente: solo si está y si la cuenta tiene saldo. La clave no viaja nunca. */

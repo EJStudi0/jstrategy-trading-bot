@@ -38,7 +38,7 @@ function Patrones({ as }: { as: Asistente }) {
   );
 }
 
-const PREFS_TG: PrefsTelegram = { activo: true, nivel: "importantes", operaciones: true, resumen: true };
+const PREFS_TG: PrefsTelegram = { activo: true, nivel: "importantes", operaciones: true, resumen: true, agente: true };
 const NIVELES_TG: { valor: PrefsTelegram["nivel"]; texto: string }[] = [
   { valor: "fuertes", texto: "Solo fuertes" },
   { valor: "importantes", texto: "Importantes" },
@@ -119,6 +119,10 @@ function Telegram({ as }: { as: Asistente }) {
             <InterruptorFila marcado={p.resumen} disabled={prefs.isPending} alCambiar={(x) => poner({ resumen: x })}>
               <span className="block text-[13px] font-semibold text-texto">Resumen diario</span>
               <span className="block text-xs text-texto-3">Una vez al día, a las 12:00 UTC: cómo va todo.</span>
+            </InterruptorFila>
+            <InterruptorFila marcado={p.agente ?? true} disabled={prefs.isPending} alCambiar={(x) => poner({ agente: x })}>
+              <span className="block text-[13px] font-semibold text-texto">Informes del agente</span>
+              <span className="block text-xs text-texto-3">Lo que analiza Claude y lo que propone, cada vez que termina.</span>
             </InterruptorFila>
           </div>
           <div className="flex flex-wrap items-center gap-3">

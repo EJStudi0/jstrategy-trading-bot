@@ -21,7 +21,7 @@ Al dueño se le habla en español, corto, sin nombres de ficheros ni de funcione
   tendencia. Proceso aparte (`jstrategy-centinela.service`, `python -m centinela --config centinela.yaml
   real --confirmo-dinero-real` con `sandbox: true`): desde el 2026-11-11, por decisión del dueño, opera
   en la **cuenta DEMO de Bitget** (dinero ficticio, contado). Las claves demo se leen de
-  `~/proyectos/nuevo/.env` (no se copian). Candado: con claves, `centinela/live/broker.connect` se niega
+  `.env.centinela` (en esta carpeta, git lo ignora). Candado: con claves, `centinela/live/broker.connect` se niega
   si no es la demo; todo lo que escribe va a `centinela_vivo/` y `logs/` (fuera de git).
   Sus pruebas, `centinela_pruebas/` (entran en el mismo `pytest`). El panel lo enseña en la sección
   «Centinela» a través de `bot/puente_centinela.py`, que solo LEE su base de datos y pone o quita su

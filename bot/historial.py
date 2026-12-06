@@ -62,6 +62,8 @@ class Historial:
                     INSERT INTO busca(rowid, texto, de) VALUES (new.rowid, new.texto, new.de); END;
                 CREATE TABLE IF NOT EXISTS datos (k TEXT PRIMARY KEY, v TEXT);
             """)
+            if "de_id" not in {r[1] for r in c.execute("PRAGMA table_info(mensajes)")}:
+                c.execute("ALTER TABLE mensajes ADD COLUMN de_id TEXT")   # id fijo de Telegram: el nombre se cambia
         try:
             os.chmod(ruta, 0o600)          # conversaciones de personas: solo el dueño de la máquina (es compartida)
         except OSError:
@@ -75,13 +77,13 @@ class Historial:
     # ── guardar ──
 
     def guardar(self, id_: Optional[int], utc: str, de: str, texto: str, resp: Optional[int] = None,
-                adjunto: Optional[str] = None, fuente: str = "vivo") -> None:
+                adjunto: Optional[str] = None, fuente: str = "vivo", de_id: Optional[str] = None) -> None:
         if not texto and not adjunto:
             return
         clave = f"m{id_}" if id_ is not None else f"s{utc}{hash(texto) & 0xffff:04x}"
         with self._lock, self._con() as c:
-            c.execute("INSERT OR IGNORE INTO mensajes(clave, id, utc, de, texto, resp, adjunto, fuente) "
-                      "VALUES (?,?,?,?,?,?,?,?)", (clave, id_, utc, de or "", texto or "", resp, adjunto, fuente))
+            c.execute("INSERT OR IGNORE INTO mensajes(clave, id, utc, de, texto, resp, adjunto, fuente, de_id) "
+                      "VALUES (?,?,?,?,?,?,?,?,?)", (clave, id_, utc, de or "", texto or "", resp, adjunto, fuente, de_id))
 
     def importar(self, datos: bytes, nombre: str = "", ignorar_de: tuple = ()) -> dict:
         """Una exportación de Telegram Desktop (JSON, o un .zip con result.json). Lo repetido se salta."""
@@ -121,12 +123,12 @@ class Historial:
             id_ = m.get("id") if isinstance(m.get("id"), int) else None
             filas.append((f"m{id_}" if id_ is not None else f"e{utc}{len(filas)}", id_, utc, de, texto,
                           m.get("reply_to_message_id") if isinstance(m.get("reply_to_message_id"), int) else None,
-                          adjunto, "exportacion"))
+                          adjunto, "exportacion", str(m.get("from_id") or m.get("actor_id") or "") or None))
             autores[de] = autores.get(de, 0) + 1
         with self._lock, self._con() as c:
             antes = c.execute("SELECT COUNT(*) FROM mensajes").fetchone()[0]
-            c.executemany("INSERT OR IGNORE INTO mensajes(clave, id, utc, de, texto, resp, adjunto, fuente) "
-                          "VALUES (?,?,?,?,?,?,?,?)", filas)
+            c.executemany("INSERT OR IGNORE INTO mensajes(clave, id, utc, de, texto, resp, adjunto, fuente, de_id) "
+                          "VALUES (?,?,?,?,?,?,?,?,?)", filas)
             nuevos = c.execute("SELECT COUNT(*) FROM mensajes").fetchone()[0] - antes
             c.execute("INSERT OR REPLACE INTO datos(k, v) VALUES ('chat', ?)", (str(doc.get("name") or ""),))
         fechas = sorted(f[2] for f in filas)
@@ -140,10 +142,10 @@ class Historial:
     def resumen(self) -> dict:
         with self._con() as c:
             n, desde, hasta = c.execute("SELECT COUNT(*), MIN(utc), MAX(utc) FROM mensajes").fetchone()
-            autores = c.execute("SELECT de, COUNT(*) n FROM mensajes GROUP BY de ORDER BY n DESC LIMIT 15").fetchall()
+            autores = c.execute("SELECT de, de_id, COUNT(*) n FROM mensajes GROUP BY de, de_id ORDER BY n DESC LIMIT 15").fetchall()
             chat = c.execute("SELECT v FROM datos WHERE k='chat'").fetchone()
         return {"mensajes": n, "desde": desde, "hasta": hasta, "chat": chat[0] if chat else None,
-                "autores": [[a["de"], a["n"]] for a in autores]}
+                "autores": [{"de": a["de"], "de_id": a["de_id"], "mensajes": a["n"]} for a in autores]}
 
     def buscar(self, palabras: str = "", de: str = "", desde: str = "", hasta: str = "", n: int = 40,
                alrededor: Optional[int] = None, orden: str = "recientes") -> dict:
@@ -167,9 +169,9 @@ class Historial:
                 sql += " JOIN busca ON busca.rowid = m.rowid"
                 where.append("busca MATCH ?")
                 args.append(_consulta(palabras))
-            if de.strip():
-                where.append("m.de LIKE ?")
-                args.append(f"%{de.strip()}%")
+            if de.strip():                      # por nombre visible o por id fijo (user123…)
+                where.append("(m.de LIKE ? OR m.de_id = ?)")
+                args += [f"%{de.strip()}%", de.strip()]
             if desde.strip():
                 where.append("m.utc >= ?")
                 args.append(desde.strip())
@@ -191,6 +193,8 @@ class Historial:
     @staticmethod
     def _fila(f) -> dict:
         d = {"id": f["id"], "fecha": f["utc"][:16].replace("T", " "), "de": f["de"], "texto": f["texto"][:MAX_TEXTO]}
+        if f["de_id"]:
+            d["de_id"] = f["de_id"]
         if f["resp"]:
             d["responde_a"] = f["resp"]
         if f["adjunto"]:

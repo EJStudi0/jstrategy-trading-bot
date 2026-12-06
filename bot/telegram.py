@@ -329,6 +329,7 @@ class Telegram:
                     resp = (m.get("reply_to_message") or {}).get("from") or {}
                     texto = str(m.get("text") or m.get("caption") or "")
                     info = {"chat": self.grupo, "grupo": True, "dueño": es_duenio, "id": m.get("message_id"),
+                            "de_id": f"user{de.get('id')}" if de.get("id") else None,
                             "utc": datetime.fromtimestamp(float(m.get("date") or ahora), timezone.utc).isoformat(timespec="seconds"),
                             "resp": (m.get("reply_to_message") or {}).get("message_id"),
                             "de": " ".join(x for x in (de.get("first_name"), de.get("last_name")) if x) or de.get("username") or "",

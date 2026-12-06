@@ -12,7 +12,7 @@ def exportacion(n_extra=0):
     msgs = [
         {"id": 1, "type": "service", "date": "2023-03-01T10:00:00", "date_unixtime": "1677664800", "actor": "Jorge",
          "action": "create_group", "text": ""},
-        {"id": 2, "type": "message", "date_unixtime": "1677664860", "from": "Jorge M",
+        {"id": 2, "type": "message", "date_unixtime": "1677664860", "from": "Jorge M", "from_id": "user42",
          "text": "BTC: soporte fuerte en 21.500, compro el 0,1 % y recompro cada -1 %"},
         {"id": 3, "type": "message", "date_unixtime": "1677665000", "from": "Ana", "reply_to_message_id": 2,
          "text": ["¿Y la ", {"type": "bold", "text": "resistencia"}, "?"]},
@@ -66,6 +66,10 @@ def test_busca_por_palabras_autor_fechas_y_contexto(h):
     assert h.buscar(palabras="resistencia", de="Ana")["mensajes"][0]["responde_a"] == 2
     assert [m["id"] for m in h.buscar(alrededor=3, n=4)["mensajes"]] == [2, 3, 4, 5]
     assert "error" in h.buscar(alrededor=999)
+    # El nombre visible se puede cambiar: el id fijo distingue.
+    h.guardar(950, "2026-12-06T13:00:00+00:00", "Jorge M", "vendo todo", de_id="user666")
+    assert [m["id"] for m in h.buscar(de="user42")["mensajes"]] == [2]
+    assert h.buscar(palabras="vendo")["mensajes"][0]["de_id"] == "user666"
     # Lo que escriba el agente no rompe la consulta.
     for raro in ('"', "AND NOT", "x) OR (y", "*", "a:b", "NEAR(x y)"):
         assert "error" not in h.buscar(palabras=raro), raro

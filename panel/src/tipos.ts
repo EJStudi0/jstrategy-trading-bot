@@ -377,7 +377,7 @@ export interface PropuestaAgente {
   id: number;
   utc: string;
   tipo: "veto" | "operacion" | "vigilar" | "idea";
-  estado: "nueva" | "aplicada" | "descartada";
+  estado: "nueva" | "aplicando" | "aplicada" | "descartada";
   aplicable: boolean;
   razon: string;
   fuentes: string[];
@@ -415,6 +415,39 @@ interface MarcaAgente {
   media_pct: number | null;
 }
 
+interface MedidaLab {
+  metricas: { cagr_pct: number; vol_pct: number; sharpe: number; max_dd_pct: number; meses_positivos_pct: number;
+    peor_mes_pct: number; peor_12m_pct: number; dias_bajo_maximo: number; coste_anual_pct: number };
+  por_anio: Record<string, number>;
+  desde: string;
+  hasta: string;
+}
+
+export interface ResultadoLab {
+  tramo: "diseño" | "prueba";
+  ahora: MedidaLab;
+  variante: MedidaLab;
+  veredicto: { mejora: boolean; fallos: string[]; anios_ganados: number; anios: number };
+}
+
+/** Una variante de los parámetros de Jorge medida en el laboratorio del agente. */
+export interface VarianteLab {
+  id: number;
+  utc: string;
+  titulo: string;
+  hipotesis: string;
+  cambios: Record<string, unknown>;
+  "diseño": ResultadoLab;
+  prueba: ResultadoLab | null;
+  prueba_utc: string | null;
+  aplicada_utc: string | null;
+  medidas_antes: number;
+  pruebas_antes: number | null;
+  probando: boolean;
+  puede_probar: boolean;
+  motivo_no_aplicar: string | null;
+}
+
 export interface Agente {
   activo: boolean;
   /** Hay clave de Claude guardada. */
@@ -432,4 +465,7 @@ export interface Agente {
   manuales_hoy: number;
   manuales_max: number;
   sitios: string[];
+  laboratorio: VarianteLab[];
+  lab_medidas: number;
+  lab_pruebas: number;
 }

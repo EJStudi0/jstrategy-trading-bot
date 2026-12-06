@@ -248,3 +248,184 @@ def test_el_panel_del_agente(ab):
     assert c.post("/api/agente/activo", json={"activo": False}, headers=AUT).json()["activo"] is False
     assert c.post("/api/agente/activo", json={"activo": "no"}, headers=AUT).status_code == 400
     assert c.post("/api/agente/otra", json={}, headers=AUT).status_code == 404
+
+
+# ── laboratorio ──────────────────────────────────────────────────────────────
+
+from investigacion import laboratorio_agente as la  # noqa: E402
+
+
+def test_cambios_validos_y_no_validos():
+    assert la.validar_cambios({"banda_cobertura": "0.15", "filtro_ancla": False}) == {"banda_cobertura": 0.15, "filtro_ancla": False}
+    assert la.validar_cambios({"simbolos": ["ethusdt", "BTCUSDT"]}) == {"simbolos": ("BTCUSDT", "ETHUSDT")}
+    assert la.validar_cambios({"cruces": [[5, 20], [2, 8], [5, 20]]}) == {"cruces": ((2, 8), (5, 20))}
+    for malo, texto in [({"vol_cartera": 0.9}, "va de"), ({"zzz": 1}, "no se puede"), ({}, "faltan"),
+                        ({"simbolos": ["ETHUSDT", "SOLUSDT"]}, "BTCUSDT"), ({"cruces": [[8, 2]]}, "cruces"),
+                        ({"filtro_ancla": "no"}, "sí o no"), ({"vol_cartera": float("nan")}, "va de"),
+                        ({k: 0.2 for k in ("vol_cartera", "tope_base", "banda_base", "vol_minima", "banda_sin_base")}, "4")]:
+        with pytest.raises(ValueError, match=texto):
+            la.validar_cambios(malo)
+
+
+def _res(sharpe, dd, meses, anios):
+    return {"metricas": {"sharpe": sharpe, "max_dd_pct": dd, "meses_positivos_pct": meses, "cagr_pct": 1.0},
+            "por_anio": dict(zip(("2020", "2021", "2022", "2023"), anios))}
+
+
+def test_regla_de_mejora():
+    base = _res(2.0, -10, 60, [10, 10, 10, 10])
+    assert la.veredicto(base, _res(2.1, -12, 57, [11, 11, 11, 9]))["mejora"]
+    assert not la.veredicto(base, _res(2.09, -10, 60, [11] * 4))["mejora"]            # poco Sharpe
+    assert not la.veredicto(base, _res(2.5, -12.1, 60, [11] * 4))["mejora"]           # caída más honda
+    assert not la.veredicto(base, _res(2.5, -10, 56, [11] * 4))["mejora"]             # menos meses buenos
+    v = la.veredicto(base, _res(2.5, -10, 60, [11, 11, 9, 9]))                         # 2 de 4 no es mayoría
+    assert not v["mejora"] and "2 de 4" in v["fallos"][0]
+
+
+def resultado_lab(mejora):
+    b, v = _res(2.0, -10, 60, [10] * 4), _res(2.3 if mejora else 1.9, -10, 60, [11 if mejora else 9] * 4)
+    return {"tramo": "diseño", "ahora": b, "variante": v, "veredicto": la.veredicto(b, v)}
+
+
+def test_probar_idea_y_gastar_la_prueba_una_vez(ab):
+    a = ab.agente
+    llamadas = []
+    a._medir = lambda aj, ca, tramo: llamadas.append(tramo) or resultado_lab(mejora=ca.get("banda_base") != 0.5)
+    r = json.loads(a.ejecutar("probar_idea", {"titulo": "Base más quieta", "hipotesis": "menos comisiones al mover menos",
+                                              "cambios": {"banda_base": 0.6}}))
+    assert r["veredicto"]["mejora"] and llamadas == ["diseño"]
+    malo = json.loads(a.ejecutar("probar_idea", {"titulo": "t", "hipotesis": "una hipótesis", "cambios": {"banda_base": 0.5}}))
+    assert not malo["veredicto"]["mejora"]
+    with pytest.raises(ValueError, match="no mejora"):
+        a.gastar_prueba(malo["id"])
+    a.gastar_prueba(r["id"])
+    assert llamadas == ["diseño", "diseño", "prueba"]
+    with pytest.raises(ValueError, match="ya gastó"):
+        a.gastar_prueba(r["id"])
+    i = a.instantanea()
+    assert i["lab_medidas"] == 2 and i["lab_pruebas"] == 1
+    v = next(x for x in i["laboratorio"] if x["id"] == r["id"])
+    assert not v["puede_probar"] and "programarlo" in v["motivo_no_aplicar"]     # banda_base no es del panel
+    hist = json.loads(a.ejecutar("mi_historial", {}))["laboratorio"]
+    assert hist["medidas"] == 2 and hist["ultimas"][0]["diseño"]["mejora"]
+
+
+def test_tope_de_mediciones_por_sesion(ab):
+    a = ab.agente
+    a._medir = lambda *x: resultado_lab(False)
+    for _ in range(ag.MAX_PRUEBAS_SESION):
+        assert "id" in json.loads(a.ejecutar("probar_idea", {"titulo": "t", "hipotesis": "una hipótesis", "cambios": {"dias_vol": 20}}))
+    assert "ya mediste" in json.loads(a.ejecutar("probar_idea", {"titulo": "t", "hipotesis": "h" * 20, "cambios": {"dias_vol": 20}}))["error"]
+
+
+def test_aplicar_variante_solo_si_pasa_la_prueba_y_nada_cambio(ab):
+    a = ab.agente
+    a._medir = lambda *x: resultado_lab(True)
+    r = json.loads(a.ejecutar("probar_idea", {"titulo": "Algo menos de riesgo", "hipotesis": "menos caída con casi lo mismo",
+                                              "cambios": {"vol_cartera": 0.12}}))
+    with pytest.raises(ValueError, match="prueba"):
+        a.aplicar_variante(r["id"])
+    a.gastar_prueba(r["id"])
+    ab.ajustes = {**ab.ajustes, "tope_base": 0.5}
+    with pytest.raises(ValueError, match="han cambiado"):
+        a.aplicar_variante(r["id"])
+    ab.ajustes = dict(a.laboratorio[-1]["ajustes_base"])
+    a.aplicar_variante(r["id"])
+    assert ab.p.vol_cartera == 0.12 and ab.ajustes["vol_cartera"] == 0.12
+    with pytest.raises(ValueError, match="ya está aplicada"):
+        a.aplicar_variante(r["id"])
+
+
+HAY_DATOS = __import__("os").path.exists(__import__("os").path.join(__import__("bot.datos").datos.DIR_CACHE, "BTCUSDT_15m.npz"))
+
+
+@pytest.mark.lento
+@pytest.mark.skipif(not HAY_DATOS, reason="falta datos_cache/")
+def test_el_laboratorio_de_verdad_solo_mira_el_diseno(ab):
+    r = ab.agente._medir({}, {"banda_cobertura": 0.15}, "diseño")
+    assert r["ahora"]["hasta"] < "2024-01-01" and r["variante"]["hasta"] < "2024-01-01"
+    assert set(r["ahora"]["por_anio"]) <= {"2020", "2021", "2022", "2023"}
+    with pytest.raises(ValueError, match="no se puede"):
+        ab.agente._medir({}, {"zzz": 1}, "diseño")
+
+
+# ── robustez de la sesión ────────────────────────────────────────────────────
+
+def test_aplicar_que_falla_vuelve_a_nueva(ab, monkeypatch):
+    a = ab.agente
+    i = propuesta(a, tipo="veto", simbolo=S, modo="congelar", horas=6, razon="noticia regulatoria pendiente")
+    monkeypatch.setattr(ab, "poner_veto", lambda *x: (_ for _ in ()).throw(RuntimeError("caído")))
+    with pytest.raises(RuntimeError):
+        a.aplicar(i)
+    assert a.propuestas[-1]["estado"] == "nueva"
+
+
+def test_pedir_sin_clave(ab):
+    ab.claude.clave = ""
+    with pytest.raises(ValueError, match="clave"):
+        ab.agente.pedir_analisis()
+    assert ab.agente.pedido is None
+
+
+class FlujoQueSeCorta(Flujo):
+    def __enter__(self):
+        def gen():
+            yield from self.eventos
+            raise ConnectionError("cortado")
+        return gen()
+
+
+def test_reconecta_y_ve_que_ya_termino(ab, monkeypatch):
+    monkeypatch.setattr(ag.time, "sleep", lambda s: None)
+    falso = ClaudeFalso([])
+    pasos = iter([FlujoQueSeCorta([ev("agent.custom_tool_use", id="sevt_1", name="publicar_informe",
+                                      input={"titular": "Hola", "texto": "Todo tranquilo."})]),
+                  Flujo([])])
+    falso.beta.sessions.events.stream = lambda **k: next(pasos)
+    # Mientras estábamos fuera, la sesión acabó: la lista lo dice y no hay que esperar más.
+    falso.beta.sessions.events.list = lambda **k: [
+        ev("agent.custom_tool_use", id="sevt_1", name="publicar_informe", input={}),
+        ev("session.status_running", id="sevt_2"),
+        ev("session.status_idle", id="sevt_3", stop_reason=NS(type="end_turn"))]
+    archivadas = []
+    falso.beta.sessions.archive = lambda session_id: archivadas.append(session_id)
+    a = ab.agente
+    a._cliente = lambda clave: falso
+    a._sesion = {}
+    assert a.sesion("manual") == 0.37
+    assert a.informes[-1]["titular"] == "Hola"
+    assert [e["custom_tool_use_id"] for e in falso.enviados if e["type"] == "user.custom_tool_result"] == ["sevt_1"]
+    assert archivadas == ["sesn_1"] and a.abierta is None
+
+
+def test_recoge_la_sesion_que_quedo_abierta_tras_un_reinicio(ab):
+    a = ab.agente
+    a.abierta = {"id": "sesn_vieja", "tipo": "diario"}
+    a.guardar()
+    b = ag.Agente(ab, a.ruta)
+    assert b.abierta == {"id": "sesn_vieja", "tipo": "diario"}
+    falso = ClaudeFalso([ev("session.status_idle", stop_reason=NS(type="end_turn"))])
+    archivadas = []
+    falso.beta.sessions.archive = lambda session_id: archivadas.append(session_id)
+    b._cliente = lambda clave: falso
+    b._sesion = {}
+    assert b.sesion("manual") == 0.74                    # la vieja (0,37) + la nueva (0,37)
+    assert archivadas == ["sesn_vieja", "sesn_1"] and b.abierta is None
+
+
+def test_el_panel_del_laboratorio(ab):
+    from fastapi.testclient import TestClient
+
+    from bot import panel
+    from tests.test_panel import AUT, TOKEN
+    a = ab.agente
+    a._medir = lambda *x: resultado_lab(True)
+    r = json.loads(a.ejecutar("probar_idea", {"titulo": "Menos riesgo", "hipotesis": "menos caída", "cambios": {"vol_cartera": 0.12}}))
+    c = TestClient(panel.construir_app(ab, TOKEN))
+    v = c.get("/api/agente", headers=AUT).json()["laboratorio"][0]
+    assert v["puede_probar"] and v["diseño"]["veredicto"]["mejora"]
+    assert c.post("/api/agente/aplicar_variante", json={"id": r["id"]}, headers=AUT).status_code == 400
+    assert c.post("/api/agente/probar", json={"id": r["id"]}, headers=AUT).status_code == 200
+    assert c.post("/api/agente/probar", json={"id": r["id"]}, headers=AUT).status_code == 400
+    assert c.post("/api/agente/aplicar_variante", json={"id": r["id"]}, headers=AUT).status_code == 200
+    assert ab.p.vol_cartera == 0.12

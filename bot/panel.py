@@ -33,6 +33,7 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from bot import config, puente_centinela
 
@@ -309,20 +310,25 @@ def construir_app(bot, token: str, dir_centinela: Optional[str] = None):
         a = bot.agente
         if a is None:
             raise HTTPException(status_code=404, detail="El agente no está disponible en este arranque")
-        try:
+        def hacer():
             if accion == "aplicar":
-                r = a.aplicar(int(d.get("id")))
-            elif accion == "descartar":
-                r = a.descartar(int(d.get("id")))
-            elif accion == "activo":
+                return a.aplicar(int(d.get("id")))
+            if accion == "descartar":
+                return a.descartar(int(d.get("id")))
+            if accion == "activo":
                 if not isinstance(d.get("activo"), bool):
                     raise ValueError("activo es sí o no")
-                r = a.poner_activo(d["activo"])
-            elif accion == "analizar":
-                r = a.pedir_analisis()
-            else:
-                raise HTTPException(status_code=404, detail="Acción desconocida")
-            return JSONResponse(r, headers=sin_cache)
+                return a.poner_activo(d["activo"])
+            if accion == "analizar":
+                return a.pedir_analisis()
+            if accion == "probar":           # gasta la prueba de una variante del laboratorio (unos segundos)
+                return a.gastar_prueba(int(d.get("id")))
+            if accion == "aplicar_variante":
+                return a.aplicar_variante(int(d.get("id")))
+            raise HTTPException(status_code=404, detail="Acción desconocida")
+        try:
+            # En un hilo aparte: medir o esperar el candado del bot no bloquea al resto del panel.
+            return JSONResponse(await run_in_threadpool(hacer), headers=sin_cache)
         except (ValueError, TypeError) as e:
             raise HTTPException(status_code=400, detail=str(e))
 

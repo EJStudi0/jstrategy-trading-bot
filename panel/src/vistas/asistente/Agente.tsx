@@ -1,12 +1,12 @@
 // Sub-pestaña «Agente»: lo que Claude ve del mercado y lo que propone. Nada se aplica solo: cada
 // propuesta lleva su botón. Debajo, cómo le va (marcador), su cuaderno y lo que gasta.
-import { BookOpen, Brain, Lightbulb, ListChecks, Sparkles, Trophy } from "lucide-react";
+import { BookOpen, Brain, FlaskConical, Lightbulb, ListChecks, Sparkles, Trophy } from "lucide-react";
 import { Boton, Chip, Panel, Vacio, colorSigno, cx } from "../../componentes/ui";
-import { useAgente, useAgenteActivo, useAplicarPropuesta, useDescartarPropuesta, usePedirAnalisis } from "../../hooks/datos";
+import { useAgente, useAgenteActivo, useAplicarPropuesta, useAplicarVariante, useDescartarPropuesta, usePedirAnalisis, useProbarVariante } from "../../hooks/datos";
 import { base } from "../../lib/derivados";
-import { dinero, momento, pct, precio, signoDe, valido } from "../../lib/formato";
-import type { Agente as TAgente, PropuestaAgente } from "../../tipos";
-import { BotonT, InterruptorFila, Resultado } from "./comunes";
+import { cifra, dinero, momento, pct, precio, signoDe, valido } from "../../lib/formato";
+import type { Agente as TAgente, PropuestaAgente, ResultadoLab, VarianteLab } from "../../tipos";
+import { BotonDosToques, BotonT, InterruptorFila, Resultado } from "./comunes";
 
 const VETO: Record<string, string> = { congelar: "Que el bot no toque", cubrir: "Cubrir del todo", cerrar: "Salir de" };
 
@@ -21,6 +21,7 @@ function queEs(p: PropuestaAgente): string {
 
 const ESTADO: Record<PropuestaAgente["estado"], { tono: "acento" | "sube" | "neutro"; texto: string }> = {
   nueva: { tono: "acento", texto: "Nueva" },
+  aplicando: { tono: "acento", texto: "Aplicando…" },
   aplicada: { tono: "sube", texto: "Aplicada" },
   descartada: { tono: "neutro", texto: "Descartada" },
 };
@@ -156,6 +157,116 @@ function Cuaderno({ ag }: { ag: TAgente }) {
   );
 }
 
+const PARAMETRO: Record<string, string> = {
+  vol_cartera: "Riesgo de la cartera", apalancamiento: "Apalancamiento", tope_base: "Parte en la base",
+  cobertura_max: "Cobertura máxima", banda_base: "Margen de la base", banda_cobertura: "Margen de la cobertura",
+  banda_sin_base: "Margen sin base", rodaje_dias: "Días de rodaje", vol_moneda: "Riesgo por moneda",
+  dias_vol: "Días para medir la volatilidad", vol_minima: "Volatilidad mínima", dias_cov: "Días del riesgo conjunto",
+  escala_max: "Escala máxima", filtro_ancla: "Filtro de Bitcoin", modo: "Modo", cruces: "Cruces de medias (días)",
+  rupturas: "Rupturas (días)", simbolos: "Monedas",
+};
+
+function valorParametro(v: unknown): string {
+  if (typeof v === "boolean") return v ? "sí" : "no";
+  if (Array.isArray(v)) return v.map((x) => (Array.isArray(x) ? x.join("/") : base(String(x)))).join(", ");
+  if (typeof v === "number") return v.toLocaleString("es-ES", { maximumFractionDigits: 2 });
+  return String(v);
+}
+
+/** Ahora frente a la variante en un tramo (diseño o prueba): lo que decide si mejora. */
+function TablaLab({ r, titulo }: { r: ResultadoLab; titulo: string }) {
+  const filas: [string, (m: ResultadoLab["ahora"]["metricas"]) => string][] = [
+    ["Ganancia anual", (m) => pct(m.cagr_pct, 1)],
+    ["Sharpe", (m) => cifra(m.sharpe, 2)],
+    ["Peor caída", (m) => pct(m.max_dd_pct, 1)],
+    ["Meses en positivo", (m) => pct(m.meses_positivos_pct, 0)],
+  ];
+  const anios = Object.keys(r.ahora.por_anio).sort();
+  const v = r.veredicto;
+  return (
+    <div className="grid gap-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold text-texto">{titulo}</span>
+        <span className="text-[11px] text-texto-3">{r.ahora.desde} → {r.ahora.hasta}</span>
+        <Chip tono={v.mejora ? "sube" : "neutro"}>{v.mejora ? "Mejora" : "No mejora"}</Chip>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full max-w-xl min-w-[18rem] text-xs">
+          <thead><tr className="text-texto-3"><th className="py-1 text-left font-normal" />
+            <th className="py-1 text-right font-normal">Ahora</th><th className="py-1 text-right font-normal">Variante</th></tr></thead>
+          <tbody>
+            {filas.map(([rotulo, f]) => (
+              <tr key={rotulo} className="border-t border-borde/60"><td className="py-1 text-texto-2">{rotulo}</td>
+                <td className="num py-1 text-right">{f(r.ahora.metricas)}</td><td className="num py-1 text-right font-semibold">{f(r.variante.metricas)}</td></tr>
+            ))}
+            {anios.map((a) => (
+              <tr key={a} className="border-t border-borde/60"><td className="py-1 text-texto-2">Año {a}</td>
+                <td className="num py-1 text-right">{pct(r.ahora.por_anio[a], 1)}</td>
+                <td className="num py-1 text-right font-semibold">{pct(r.variante.por_anio[a], 1)}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {!v.mejora && v.fallos.length > 0 && <p className="text-[11px] leading-relaxed text-texto-3">Por qué no: {v.fallos.join("; ")}.</p>}
+    </div>
+  );
+}
+
+function Variante({ x }: { x: VarianteLab }) {
+  const probar = useProbarVariante();
+  const aplicar = useAplicarVariante();
+  return (
+    <li className="grid gap-2.5 px-4 py-3 text-[13px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold text-texto">{x.titulo}</span>
+        {x.aplicada_utc && <Chip tono="sube">Aplicada a Jorge</Chip>}
+        <span className="ml-auto text-xs text-texto-3">{momento(x.utc)}</span>
+      </div>
+      <p className="leading-relaxed text-texto-2">{x.hipotesis}</p>
+      <p className="flex flex-wrap gap-1.5 text-xs">
+        {Object.entries(x.cambios).map(([k, v]) => <Chip key={k}>{PARAMETRO[k] ?? k}: {valorParametro(v)}</Chip>)}
+      </p>
+      <TablaLab r={x["diseño"]} titulo="Diseño (2020-2023)" />
+      {x.prueba && <TablaLab r={x.prueba} titulo="Prueba (desde 2024, gastada)" />}
+      {x.puede_probar && (
+        <div className="grid gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <BotonDosToques disabled={probar.isPending} alConfirmar={() => probar.mutate({ id: x.id })}
+              confirma="Sí, gastar la prueba">Probar con los datos desde 2024</BotonDosToques>
+            <Resultado m={probar} ok="Medida" />
+          </div>
+          <p className="text-[11px] leading-relaxed text-texto-3">
+            Se hace una sola vez y no se repite. Antes que esta se {x.medidas_antes === 1 ? "midió 1 variante" : `midieron ${x.medidas_antes} variantes`} en diseño: cuantas más, más fácil que una gane por suerte. Por eso manda la prueba.
+          </p>
+        </div>
+      )}
+      {x.probando && <p className="text-xs text-texto-3">Midiendo con los datos desde 2024…</p>}
+      {x.prueba?.veredicto.mejora && !x.aplicada_utc && (x.motivo_no_aplicar ? (
+        <p className="text-xs text-aviso">Pasa la prueba, pero no se puede aplicar con un botón: {x.motivo_no_aplicar}. Pídemelo.</p>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <BotonDosToques variante="primario" disabled={aplicar.isPending} alConfirmar={() => aplicar.mutate({ id: x.id })}
+            confirma="Sí, cambiar los ajustes de Jorge">Aplicar a Jorge</BotonDosToques>
+          <Resultado m={aplicar} ok="Aplicada" />
+        </div>
+      ))}
+    </li>
+  );
+}
+
+function Laboratorio({ ag }: { ag: TAgente }) {
+  return (
+    <Panel titulo="Laboratorio" icono={<FlaskConical />} className="col-span-12" cuerpo="p-0"
+      acciones={<span className="text-xs text-texto-3">{ag.lab_medidas} {ag.lab_medidas === 1 ? "medida" : "medidas"} · {ag.lab_pruebas} {ag.lab_pruebas === 1 ? "prueba gastada" : "pruebas gastadas"}</span>}>
+      <p className="border-b border-borde px-4 py-3 text-xs leading-relaxed text-texto-3">
+        El agente prueba cambios en los ajustes de Jorge con los datos de 2020 a 2023, con comisiones y financiación. Si uno mejora, tú decides si se mide con los datos desde 2024, una sola vez. Solo lo que mejora también ahí se puede aplicar.
+      </p>
+      {ag.laboratorio.length ? <ul className="divide-y divide-borde/70">{ag.laboratorio.map((x) => <Variante key={x.id} x={x} />)}</ul>
+        : <p className="px-4 py-3 text-[13px] text-texto-2">Todavía no ha medido nada. Suele hacerlo en el repaso de los domingos.</p>}
+    </Panel>
+  );
+}
+
 export function Agente() {
   const q = useAgente(true);
   const ag = q.data;
@@ -171,11 +282,12 @@ export function Agente() {
       </Panel>
       <Marcador ag={ag} />
       <Cuaderno ag={ag} />
+      <Laboratorio ag={ag} />
       <Panel titulo="Ideas para mejorar a Jorge" icono={<Lightbulb />} className="col-span-12" cuerpo="p-0">
         {ideas.length ? <ul className="divide-y divide-borde/70">{ideas.map((p) => <Propuesta key={p.id} p={p} />)}</ul>
           : <p className="px-4 py-3 text-[13px] text-texto-2">Ninguna todavía.</p>}
         <p className={cx("border-t border-borde px-4 py-3 text-xs leading-relaxed text-texto-3")}>
-          Una idea no entra en el bot porque suene bien: se diseña con datos de antes de 2024 y se prueba una sola vez con los de después. Si pasa, te la presento con los números.
+          Son reglas nuevas, que el laboratorio no puede medir porque no son un ajuste. Una idea no entra en el bot porque suene bien: se programa, se diseña con datos de antes de 2024 y se prueba una sola vez con los de después. Si pasa, te la presento con los números.
         </p>
       </Panel>
     </div>

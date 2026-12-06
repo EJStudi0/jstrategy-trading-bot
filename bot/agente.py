@@ -11,6 +11,11 @@ Qué hace (decisión del dueño, 2026-12-05):
 - Cada propuesta con dirección se puntúa sola a las 24 h y a los 7 días (marcador).
 - Se mejora a sí mismo con un cuaderno: hipótesis (las escribe cuando quiere) y lecciones (solo en el repaso
   semanal y solo con al menos 30 propuestas puntuadas detrás).
+- Laboratorio (2026-12-06): mide variantes de los parámetros de Jorge con los datos de DISEÑO
+  (`investigacion/laboratorio_agente.py`, en un proceso aparte). Si una mejora según la regla fijada allí, el
+  dueño puede gastar la prueba (datos desde 2024) UNA vez por variante; si también mejora y son ajustes que el
+  panel ya deja tocar, puede aplicarla con un botón. Cuántas variantes se han medido queda a la vista: cuantas
+  más, más fácil que una gane en diseño por suerte.
 
 Candados que el agente no puede tocar porque están en este código: solo simulación; tope de gasto por
 sesión y al mes; límites de tamaño, stop obligatorio y duración de los vetos; nada se aplica sin el dueño.
@@ -24,6 +29,8 @@ import json
 import logging
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -48,6 +55,8 @@ TOPE_MES_USD = 15.0             # por debajo del límite del espacio de trabajo 
 MAX_MINUTOS = 20                # tiempo máximo de una sesión; luego se interrumpe
 
 MAX_PROPUESTAS = 5              # por sesión
+MAX_PRUEBAS_SESION = 4          # variantes que puede medir en el laboratorio por sesión (diseño)
+MAX_PRUEBAS_MES = 40
 MIN_LECCIONES = 30              # propuestas puntuadas antes de poder reescribir lecciones
 TIPOS = ("veto", "operacion", "vigilar", "idea")
 VETOS = ("congelar", "cubrir", "cerrar")
@@ -85,11 +94,16 @@ Tu trabajo:
 4. Aprender: lee tu historial y tu marcador antes de proponer. Tus propuestas se puntúan solas a 24 h y 7 días.
    Apunta hipótesis en tu cuaderno; las lecciones solo se reescriben en el repaso semanal y con datos
    suficientes. Con pocas propuestas, casi todo es azar: no saques conclusiones de dos aciertos.
+5. Mejorar a Jorge con el laboratorio (probar_idea): mide una variante de sus parámetros frente a los de ahora
+   con datos de 2020-2023, con comisiones y financiación. Solo parámetros: una regla nueva no se puede medir
+   ahí; propónla como idea. Cada variante medida queda contada y a la vista del dueño, y cuantas más mides, más
+   fácil es que una gane por suerte: mide pocas, con una hipótesis detrás, no barras parámetros a ciegas. Los
+   datos desde 2024 son la prueba: no los ves; el dueño la gasta una sola vez por variante si la de diseño mejora.
 
 Reglas que no se discuten:
 - Nunca dinero real. Nunca prometas ganancias.
 - Una idea de regla nueva NO se valida mirando el último mes: se diseña con datos anteriores a 2024 y se prueba
-  una sola vez con los posteriores. Proponla como idea; no la presentes como probada.
+  una sola vez con los posteriores. No presentes como probado lo que solo ganó en diseño.
 - Cita las fuentes (URL) de los datos que uses en cada propuesta.
 - Termina SIEMPRE llamando a publicar_informe con un informe corto en español llano, sin jerga, que el dueño
   pueda leer en el teléfono: qué pasa en el mercado, qué piensas, qué propones y por qué.
@@ -111,7 +125,7 @@ HERRAMIENTAS = [
          "n": {"type": "integer", "minimum": 10, "maximum": 200}}, "required": ["simbolo", "intervalo"]}},
     {"name": "avisos_recientes", "description": "Avisos de patrones del asistente en las últimas horas y el marcador de cada patrón.",
      "input_schema": {"type": "object", "properties": {"horas": {"type": "integer", "minimum": 1, "maximum": 72}}}},
-    {"name": "mi_historial", "description": "Tus propuestas anteriores con su resultado, tu marcador, tu cuaderno (lecciones e hipótesis) y tus ideas.",
+    {"name": "mi_historial", "description": "Tus propuestas anteriores con su resultado, tu marcador, tu cuaderno (lecciones e hipótesis), tus ideas y lo que mediste en el laboratorio.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "proponer", "description": (
         "Deja UNA propuesta para el dueño (máximo 5 por sesión). Campos según el tipo: "
@@ -131,6 +145,21 @@ HERRAMIENTAS = [
          "precio": {"type": "number"}, "nota": {"type": "string"},
          "titulo": {"type": "string"}, "hipotesis": {"type": "string"}, "como_medirla": {"type": "string"}},
          "required": ["tipo", "razon"]}},
+    {"name": "probar_idea", "description": (
+        "Laboratorio: mide una variante de los parámetros de Jorge frente a los de ahora con los datos de DISEÑO "
+        f"(2020-2023), con comisiones y financiación. Como mucho {MAX_PRUEBAS_SESION} por sesión y 4 parámetros a la vez. "
+        "Parámetros y márgenes: rodaje_dias 30-365, vol_moneda 0.1-1.5, dias_vol 7-120, vol_minima 0.05-0.5, "
+        "tope_base 0.1-0.9, vol_cartera 0.05-0.6, dias_cov 15-180, escala_max 1-5, cobertura_max 1-2, "
+        "apalancamiento 1-2, banda_base 0.05-0.8, banda_cobertura 0.02-0.4, banda_sin_base 0.05-0.5, "
+        "filtro_ancla true/false, modo base_cubierta|perpetuos, cruces [[rápida, lenta], ...] en días, "
+        "rupturas [días, ...], simbolos [subconjunto de las 10, con BTCUSDT]. "
+        "Dice «mejora» solo si: Sharpe +0,10 o más, peor caída como mucho 2 puntos más honda, meses en positivo "
+        "como mucho 3 puntos menos y gana más de la mitad de los años."),
+     "input_schema": {"type": "object", "properties": {
+         "titulo": {"type": "string", "description": "Una línea"},
+         "hipotesis": {"type": "string", "description": "Por qué debería mejorar, en llano"},
+         "cambios": {"type": "object", "description": "parámetro -> valor nuevo"}},
+         "required": ["titulo", "hipotesis", "cambios"]}},
     {"name": "guardar_cuaderno", "description": (
         "Reescribe tu cuaderno. 'hipotesis' cuando quieras. 'lecciones' solo en el repaso semanal y con al menos "
         f"{MIN_LECCIONES} propuestas puntuadas."),
@@ -159,6 +188,16 @@ def _json(x) -> str:
 
 def _red(x, d: int = 6):
     return None if x is None else round(float(x), d)
+
+
+def _resumen_lab(r: Optional[dict]) -> Optional[dict]:
+    if not r:
+        return None
+    v = r["veredicto"]
+    return {"mejora": v["mejora"], "fallos": v["fallos"],
+            "sharpe": [r["ahora"]["metricas"]["sharpe"], r["variante"]["metricas"]["sharpe"]],
+            "caida_pct": [r["ahora"]["metricas"]["max_dd_pct"], r["variante"]["metricas"]["max_dd_pct"]],
+            "anual_pct": [r["ahora"]["metricas"]["cagr_pct"], r["variante"]["metricas"]["cagr_pct"]]}
 
 
 def herramientas_agente() -> list:
@@ -207,6 +246,9 @@ class Agente:
         self.marcas: dict = g.get("marcas", {})              # diario/repaso/extra -> día o semana; manual -> [utc]
         self.ultimo_error: Optional[str] = g.get("ultimo_error")
         self.n_id: int = g.get("n_id", 0)
+        self.laboratorio: list = g.get("laboratorio", [])    # variantes medidas (diseño y, si se gastó, prueba)
+        self.abierta: Optional[dict] = g.get("abierta")       # sesión en la nube sin cerrar (p. ej. tras un reinicio)
+        self._lab_lock = threading.Lock()                    # una medición a la vez
         self.en_marcha: Optional[str] = None                 # tipo de la sesión en curso
         self.pedido: Optional[str] = None                    # «Analizar ahora» pendiente
         self._sesion: dict = {}                              # lo de la sesión en curso: propuestas, informe
@@ -221,7 +263,8 @@ class Agente:
             config.escribir_json(self.ruta, {
                 "activo": self.activo, "ids": self.ids, "propuestas": self.propuestas[-300:],
                 "informes": self.informes[-60:], "cuaderno": self.cuaderno, "gasto": self.gasto,
-                "marcas": self.marcas, "ultimo_error": self.ultimo_error, "n_id": self.n_id})
+                "marcas": self.marcas, "ultimo_error": self.ultimo_error, "n_id": self.n_id,
+                "laboratorio": self.laboratorio[-200:], "abierta": self.abierta})
 
     def _id(self) -> int:
         self.n_id += 1
@@ -330,7 +373,51 @@ class Agente:
         props = [{k: p.get(k) for k in ("id", "utc", "tipo", "simbolo", "sesgo", "horizonte_h", "confianza", "razon",
                                         "estado", "a_24h", "a_7d", "titulo")} for p in self.propuestas[-40:]]
         return {"marcador": self.marcador(), "propuestas": props, "cuaderno": self.cuaderno,
-                "informes": [{"utc": x["utc"], "titular": x["titular"]} for x in self.informes[-10:]]}
+                "informes": [{"utc": x["utc"], "titular": x["titular"]} for x in self.informes[-10:]],
+                "laboratorio": {"medidas": len(self.laboratorio), "ultimas": [
+                    {k: x.get(k) for k in ("id", "utc", "titulo", "cambios")}
+                    | {"diseño": _resumen_lab(x.get("diseño")), "prueba": _resumen_lab(x.get("prueba"))}
+                    for x in self.laboratorio[-30:]]}}
+
+    def _h_probar_idea(self, e):
+        from investigacion import laboratorio_agente as la
+        mes = datetime.now(timezone.utc).strftime("%Y-%m")
+        if self._sesion.get("pruebas", 0) >= MAX_PRUEBAS_SESION:
+            raise ValueError(f"ya mediste {MAX_PRUEBAS_SESION} variantes en esta sesión")
+        if sum(1 for x in self.laboratorio if x["utc"].startswith(mes)) >= MAX_PRUEBAS_MES:
+            raise ValueError(f"se llegó al tope de {MAX_PRUEBAS_MES} variantes este mes")
+        titulo, hip = str(e.get("titulo") or "").strip()[:160], str(e.get("hipotesis") or "").strip()[:800]
+        if not titulo or len(hip) < 10:
+            raise ValueError("faltan titulo e hipotesis")
+        cambios = la.validar_cambios(e.get("cambios"))
+        ajustes = dict(self.bot.ajustes)
+        r = self._medir(ajustes, cambios, "diseño")
+        with self.lock:
+            x = {"id": self._id(), "utc": _utc(), "titulo": titulo, "hipotesis": hip, "cambios": cambios,
+                 "ajustes_base": ajustes, "diseño": r, "prueba": None, "sesion": self.en_marcha,
+                 "medidas_antes": len(self.laboratorio)}
+            self.laboratorio.append(x)
+            self._sesion["pruebas"] = self._sesion.get("pruebas", 0) + 1
+        self.guardar()
+        log.info("Agente mide #%d en diseño: %s → %s", x["id"], cambios, "mejora" if r["veredicto"]["mejora"] else "no mejora")
+        return {"id": x["id"], **r, "nota": ("Solo diseño. Si mejora, el dueño decide si gasta la prueba (una vez)."
+                                              if r["veredicto"]["mejora"] else "No mejora en diseño: no pasa a la prueba.")}
+
+    def _medir(self, ajustes: dict, cambios: dict, tramo: str) -> dict:
+        """El simulador en un proceso aparte, con prioridad baja: el bot no se frena ni carga los datos."""
+        pet = _json({"ajustes": ajustes, "cambios": cambios, "tramo": tramo})
+        env = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+        with self._lab_lock:
+            r = subprocess.run(["nice", "-n", "19", sys.executable, "-m", "investigacion.laboratorio_agente"],
+                               input=pet, capture_output=True, text=True, timeout=300, cwd=config.RAIZ, env=env)
+        try:
+            out = json.loads(r.stdout.strip().splitlines()[-1])
+        except (IndexError, ValueError):
+            log.warning("Laboratorio: salida rara (código %s): %s", r.returncode, r.stderr[-500:])
+            raise RuntimeError("el laboratorio falló") from None
+        if "error" in out:
+            raise ValueError(out["error"])
+        return out["ok"]
 
     def _h_proponer(self, e):
         if len(self._sesion.get("propuestas", [])) >= MAX_PROPUESTAS:
@@ -371,6 +458,8 @@ class Agente:
         inf = {"utc": _utc(), "tipo": self.en_marcha, "titular": titular, "texto": texto,
                "propuestas": list(self._sesion.get("propuestas", []))}
         with self.lock:
+            if self._sesion.get("informe") in self.informes:      # la segunda vez, sustituye
+                self.informes.remove(self._sesion["informe"])
             self.informes.append(inf)
             self._sesion["informe"] = inf
         self.guardar()
@@ -379,27 +468,33 @@ class Agente:
     # ── lo que pulsa el dueño ─────────────────────────────────────────────────
 
     def aplicar(self, id_: int) -> dict:
-        with self.lock:
+        with self.lock:                     # se marca dentro del candado: dos toques no aplican dos veces
             p = next((x for x in self.propuestas if x["id"] == id_), None)
-        if p is None:
-            raise ValueError("propuesta desconocida")
-        if p["estado"] != "nueva":
-            raise ValueError(f"esa propuesta ya está {p['estado']}")
-        if p["tipo"] == "idea":
-            raise ValueError("una idea no se aplica: se diseña y se prueba antes")
-        if _ahora_ms() - p["t"] > CADUCA_H[p["tipo"]] * 3600_000:
-            raise ValueError("la propuesta ha caducado: el mercado ya no es el de entonces")
+            if p is None:
+                raise ValueError("propuesta desconocida")
+            if p["estado"] != "nueva":
+                raise ValueError(f"esa propuesta ya está {p['estado']}")
+            if p["tipo"] == "idea":
+                raise ValueError("una idea no se aplica: se diseña y se prueba antes")
+            if _ahora_ms() - p["t"] > CADUCA_H[p["tipo"]] * 3600_000:
+                raise ValueError("la propuesta ha caducado: el mercado ya no es el de entonces")
+            p["estado"] = "aplicando"
         b = self.bot
-        if p["tipo"] == "veto":
-            r = b.poner_veto(p["simbolo"], p["modo"], p["horas"])
-        else:
-            with b.lock:
-                precios = dict(b.precios)
-                if p["tipo"] == "operacion":
-                    r = b.asistente.abrir(p["simbolo"], p["lado"], p["usdt"], precios, p["stop"], p.get("objetivo"),
-                                          nota=f"Agente #{p['id']}")
-                else:
-                    r = b.asistente.poner_nivel(p["simbolo"], p["precio"], precios, p.get("nota") or f"Agente #{p['id']}")
+        try:
+            if p["tipo"] == "veto":
+                r = b.poner_veto(p["simbolo"], p["modo"], p["horas"])
+            else:
+                with b.lock:
+                    precios = dict(b.precios)
+                    if p["tipo"] == "operacion":
+                        r = b.asistente.abrir(p["simbolo"], p["lado"], p["usdt"], precios, p["stop"], p.get("objetivo"),
+                                              nota=f"Agente #{p['id']}")
+                    else:
+                        r = b.asistente.poner_nivel(p["simbolo"], p["precio"], precios, p.get("nota") or f"Agente #{p['id']}")
+        except BaseException:
+            with self.lock:
+                p["estado"] = "nueva"
+            raise
         with self.lock:
             p["estado"], p["aplicada_utc"] = "aplicada", _utc()
         self.guardar()
@@ -415,6 +510,70 @@ class Agente:
         self.guardar()
         return {"ok": True}
 
+    def _variante(self, id_) -> dict:
+        x = next((v for v in self.laboratorio if v["id"] == id_), None)
+        if x is None:
+            raise ValueError("variante desconocida")
+        return x
+
+    def gastar_prueba(self, id_: int) -> dict:
+        """Mide la variante con los datos desde 2024. Una sola vez, y solo si en diseño mejoró."""
+        with self.lock:
+            x = self._variante(id_)
+            if x.get("prueba") or x.get("probando"):
+                raise ValueError("esa variante ya gastó su prueba: no se repite")
+            if not x["diseño"]["veredicto"]["mejora"]:
+                raise ValueError("en diseño no mejora: no se gasta la prueba")
+            x["probando"] = True
+        try:
+            r = self._medir(x["ajustes_base"], x["cambios"], "prueba")
+        except BaseException:
+            with self.lock:
+                x.pop("probando", None)
+            raise
+        with self.lock:
+            x.pop("probando", None)
+            x["prueba"], x["prueba_utc"] = r, _utc()
+            x["pruebas_antes"] = sum(1 for v in self.laboratorio if v.get("prueba") and v is not x)
+        self.guardar()
+        log.info("Prueba gastada en #%d: %s", id_, "MEJORA" if r["veredicto"]["mejora"] else "no mejora")
+        return {"ok": True, "variante": self._lab_panel(x)}
+
+    def aplicable_a_jorge(self, x: dict) -> Optional[str]:
+        """None si se puede aplicar con un botón; si no, el motivo."""
+        if not (x.get("prueba") and x["prueba"]["veredicto"]["mejora"]):
+            return "solo se aplica lo que mejora también en la prueba"
+        if x.get("aplicada_utc"):
+            return "ya está aplicada"
+        if not set(x["cambios"]) <= set(config.AJUSTABLES):
+            return "cambia parámetros que el panel no toca: hay que programarlo aparte"
+        if dict(self.bot.ajustes) != x["ajustes_base"]:
+            return "los ajustes de Jorge han cambiado desde que se midió: habría que medirla otra vez"
+        try:
+            config.validar_ajustes(x["cambios"])
+        except ValueError as e:
+            return f"fuera de lo que el panel permite ({e})"
+        return None
+
+    def aplicar_variante(self, id_: int) -> dict:
+        with self.lock:
+            x = self._variante(id_)
+            motivo = self.aplicable_a_jorge(x)
+            if motivo:
+                raise ValueError(motivo)
+            r = self.bot.cambiar_ajustes(dict(x["cambios"]))
+            x["aplicada_utc"] = _utc()
+        self.guardar()
+        return {"ok": True, **r}
+
+    def _lab_panel(self, x: dict) -> dict:
+        q = {k: x.get(k) for k in ("id", "utc", "titulo", "hipotesis", "cambios", "diseño", "prueba", "prueba_utc",
+                                   "aplicada_utc", "medidas_antes", "pruebas_antes")}
+        q["probando"] = bool(x.get("probando"))
+        q["puede_probar"] = bool(x["diseño"]["veredicto"]["mejora"] and not x.get("prueba") and not x.get("probando"))
+        q["motivo_no_aplicar"] = self.aplicable_a_jorge(x) if x.get("prueba") else None
+        return q
+
     def poner_activo(self, activo: bool) -> dict:
         self.activo = bool(activo)
         self.guardar()
@@ -428,6 +587,9 @@ class Agente:
                 raise ValueError(f"ya van {MANUALES_AL_DIA} análisis a mano hoy")
             if self.en_marcha or self.pedido:
                 raise ValueError("ya hay un análisis en marcha")
+            clave = getattr(self.bot, "claude", None)
+            if not clave or not clave.configurada:
+                raise ValueError("falta la clave de Claude (Asistente → Ajustes)")
             if self.gasto_mes() >= TOPE_MES_USD:
                 raise ValueError(f"se llegó al tope de gasto del mes ({TOPE_MES_USD:g} $)")
             self.pedido = "manual"
@@ -452,7 +614,10 @@ class Agente:
                     "ultimo_error": self.ultimo_error, "hora_diario_utc": HORA_DIARIO_UTC,
                     "manuales_hoy": sum(1 for u in self.marcas.get("manual", [])
                                         if u.startswith(datetime.now(timezone.utc).date().isoformat())),
-                    "manuales_max": MANUALES_AL_DIA, "sitios": SITIOS}
+                    "manuales_max": MANUALES_AL_DIA, "sitios": SITIOS,
+                    "laboratorio": [self._lab_panel(x) for x in reversed(self.laboratorio[-40:])],
+                    "lab_medidas": len(self.laboratorio),
+                    "lab_pruebas": sum(1 for x in self.laboratorio if x.get("prueba"))}
 
     # ── cuándo toca ───────────────────────────────────────────────────────────
 
@@ -508,7 +673,7 @@ class Agente:
         self._sesion = {}
         try:
             coste = self.sesion(tipo)
-            self.ultimo_error = None
+            self.ultimo_error = None if self._sesion.get("informe") else f"{_utc()}: terminó sin informe"
         except Exception as e:
             log.exception("La sesión del agente falló")
             self.ultimo_error = f"{_utc()}: {type(e).__name__}"
@@ -568,7 +733,9 @@ class Agente:
             return base + ("Repaso semanal. Lee mi_historial: mira qué propuestas acertaron y cuáles no, en qué tipo de "
                            "mercado, y si tu forma de proponer tiene un sesgo. Reescribe tus hipótesis. Si hay al menos "
                            f"{MIN_LECCIONES} propuestas puntuadas, puedes reescribir tus lecciones. Repasa las ideas de mejora "
-                           "de reglas y deja como mucho una idea nueva si de verdad la ves. Termina con publicar_informe: "
+                           "de reglas. Si tienes una hipótesis concreta para mejorar a Jorge que sea un cambio de parámetros, mídela "
+                           "con probar_idea (pocas variantes y bien pensadas; mira antes en mi_historial lo ya medido). Una "
+                           "regla nueva que no sea un parámetro, déjala como idea. Termina con publicar_informe: "
                            "qué aprendiste esta semana, en pocas líneas.")
         extra = ""
         if tipo == "extra":
@@ -581,60 +748,121 @@ class Agente:
                                "algo. Termina con publicar_informe.")
 
     def sesion(self, tipo: str) -> float:
-        """Una sesión completa. Devuelve lo que costó en USD (precio de lista)."""
+        """Una sesión completa. Devuelve lo que costó en USD (precio de lista), contando la que quedara abierta."""
         c = self.cliente()
+        coste = self._recoger_abierta(c)
         ids = self.preparar(c)
         s = c.beta.sessions.create(
             agent={"type": "agent", "id": ids["agente"], "version": ids["version"]},
             environment_id=ids["entorno"], title=f"Jorge · {tipo} · {_utc()[:16]}",
             budget={"type": "limit", "max_list_cost": {"amount": str(PRESUPUESTO_CENT[tipo]), "currency": "USD"}})
+        with self.lock:
+            self.abierta = {"id": s.id, "tipo": tipo}
+        self.guardar()
         log.info("Agente: sesión %s (%s)", s.id, tipo)
+        try:
+            self._conversar(c, s.id, tipo)
+        finally:
+            coste += self._cerrar(c, s.id, PRESUPUESTO_CENT[tipo] / 100)
+            with self.lock:
+                self.abierta = None
+            self.guardar()
+        log.info("Agente: sesión %s terminada, %.2f $", s.id, coste)
+        return coste
+
+    @staticmethod
+    def _final(ev) -> bool:
+        """El evento que dice que la sesión acabó (o que solo espera algo que no llegará)."""
+        if ev.type == "session.status_terminated":
+            return True
+        if ev.type == "session.status_idle":
+            r = getattr(getattr(ev, "stop_reason", None), "type", None)
+            if r != "requires_action":
+                if r != "end_turn":
+                    log.warning("Agente: la sesión paró (%s)", r)
+                return True
+        return False
+
+    def _conversar(self, c, sid: str, tipo: str) -> None:
+        """El ir y venir de eventos. Si el flujo se corta, reconecta y se pone al día con la lista de eventos."""
         limite = time.monotonic() + MAX_MINUTOS * 60
         vistos: set = set()
-        interrumpida = False
-        primera = True
-        for _ in range(5):                       # reconexiones del flujo, como mucho
+        enviado = interrumpida = False
+        fallos = 0
+        while True:
+            if time.monotonic() > limite and not interrumpida:
+                interrumpida = True
+                log.warning("Agente: la sesión pasa de %d min; se interrumpe", MAX_MINUTOS)
+                try:
+                    c.beta.sessions.events.send(session_id=sid, events=[{"type": "user.interrupt"}])
+                except Exception:
+                    pass
+            if time.monotonic() > limite + 180:
+                log.warning("Agente: la sesión no terminó a tiempo; se cierra")
+                return
             try:
-                with c.beta.sessions.events.stream(session_id=s.id) as flujo:
-                    if primera:
-                        c.beta.sessions.events.send(session_id=s.id, events=[
+                with c.beta.sessions.events.stream(session_id=sid) as flujo:
+                    if not enviado:
+                        c.beta.sessions.events.send(session_id=sid, events=[
                             {"type": "user.message", "content": [{"type": "text", "text": self.arranque(tipo)}]}])
-                        primera = False
-                    else:                         # lo que pasó mientras estábamos fuera
-                        for ev in c.beta.sessions.events.list(session_id=s.id):
+                        enviado = True
+                    else:                        # lo que pasó mientras estábamos fuera
+                        fin = False
+                        for ev in c.beta.sessions.events.list(session_id=sid):
+                            if ev.type.startswith("session.status_"):
+                                fin = self._final(ev)
                             if ev.id not in vistos:
                                 vistos.add(ev.id)
-                                self._evento(c, s.id, ev)
+                                self._evento(c, sid, ev)
+                                if ev.type == "agent.custom_tool_use":
+                                    fin = False   # acabamos de contestar: seguirá trabajando
+                        if fin:
+                            return
                     for ev in flujo:
+                        fallos = 0
                         if ev.id not in vistos:
                             vistos.add(ev.id)
-                            self._evento(c, s.id, ev)
-                        if ev.type == "session.status_terminated":
-                            raise StopIteration
-                        if ev.type == "session.status_idle" and ev.stop_reason.type != "requires_action":
-                            if ev.stop_reason.type != "end_turn":
-                                log.warning("Agente: la sesión paró (%s)", ev.stop_reason.type)
-                            raise StopIteration
-                        if not interrumpida and time.monotonic() > limite:
-                            interrumpida = True
-                            log.warning("Agente: la sesión pasa de %d min; se interrumpe", MAX_MINUTOS)
-                            c.beta.sessions.events.send(session_id=s.id, events=[{"type": "user.interrupt"}])
-                        elif interrumpida and time.monotonic() > limite + 180:
-                            raise StopIteration
-                break
-            except StopIteration:
-                break
+                            self._evento(c, sid, ev)
+                        if self._final(ev):
+                            return
+                        if time.monotonic() > limite and not interrumpida:
+                            break                 # vuelve arriba: interrumpe
             except Exception as e:
-                if time.monotonic() > limite + 180:
+                fallos += 1
+                if fallos > 20:
                     raise
                 log.warning("Agente: se cortó el flujo (%s); reconecto", type(e).__name__)
-                time.sleep(5)
+                time.sleep(min(30, 3 * fallos))
+
+    def _cerrar(self, c, sid: str, por_defecto: float) -> float:
+        """Lo que costó la sesión, y la archiva (si seguía trabajando, primero se interrumpe)."""
         try:
-            u = c.beta.sessions.retrieve(session_id=s.id).usage
-            coste = int(u.list_cost.amount) / 100 if u and u.list_cost else PRESUPUESTO_CENT[tipo] / 100
-        except Exception:
-            coste = PRESUPUESTO_CENT[tipo] / 100     # sin dato: se cuenta el tope, por prudencia
-        log.info("Agente: sesión %s terminada, %.2f $", s.id, coste)
+            s = c.beta.sessions.retrieve(session_id=sid)
+            if getattr(s, "status", None) == "running":
+                c.beta.sessions.events.send(session_id=sid, events=[{"type": "user.interrupt"}])
+                time.sleep(3)
+                s = c.beta.sessions.retrieve(session_id=sid)
+            u = getattr(s, "usage", None)
+            coste = float(u.list_cost.amount) / 100 if u and u.list_cost else por_defecto
+        except Exception as e:
+            log.warning("Agente: no pude leer el coste de %s (%s); cuento el tope", sid, type(e).__name__)
+            return por_defecto               # sin dato: se cuenta el tope, por prudencia
+        try:
+            c.beta.sessions.archive(session_id=sid)
+        except Exception as e:
+            log.info("Agente: no pude archivar %s (%s)", sid, type(e).__name__)
+        return coste
+
+    def _recoger_abierta(self, c) -> float:
+        """Una sesión que quedó abierta (el proceso se reinició a mitad): se cobra su coste y se archiva."""
+        a = self.abierta
+        if not a:
+            return 0.0
+        log.info("Agente: recojo la sesión %s que quedó abierta", a["id"])
+        coste = self._cerrar(c, a["id"], PRESUPUESTO_CENT.get(a.get("tipo"), 150) / 100)
+        with self.lock:
+            self.abierta = None
+        self.guardar()
         return coste
 
     def _evento(self, c, sesion_id: str, ev) -> None:
@@ -659,7 +887,7 @@ def validar_propuesta(e: dict, precios: dict, patrimonio_manual: float, simbolos
     razon = str(e.get("razon") or "").strip()
     if len(razon) < 10:
         raise ValueError("falta la razón")
-    fuentes = [str(u)[:300] for u in (e.get("fuentes") or []) if str(u).startswith("http")][:5]
+    fuentes = [str(u)[:300] for u in (e.get("fuentes") or []) if re.match(r"https?://[^\s]+$", str(u))][:5]
     p = {"tipo": tipo, "razon": razon[:800], "fuentes": fuentes,
          "confianza": e.get("confianza") if e.get("confianza") in ("baja", "media", "alta") else "media"}
     if tipo == "idea":

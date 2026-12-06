@@ -129,6 +129,9 @@ export const useAplicarPropuesta = () => useAccionAgente<{ id: number }>("aplica
 export const useDescartarPropuesta = () => useAccionAgente<{ id: number }>("descartar");
 export const useAgenteActivo = () => useAccionAgente<{ activo: boolean }>("activo");
 export const usePedirAnalisis = () => useAccionAgente<Record<string, never>>("analizar");
+/** Gasta la prueba (datos desde 2024) de una variante del laboratorio. Una sola vez. */
+export const useProbarVariante = () => useAccionAgente<{ id: number }>("probar");
+export const useAplicarVariante = () => useAccionAgente<{ id: number }>("aplicar_variante");
 
 /** Marca los avisos como vistos; solo hace falta refrescar el asistente (el contador de la pestaña). */
 export function useMarcarVistas() {

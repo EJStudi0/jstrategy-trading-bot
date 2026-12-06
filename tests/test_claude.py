@@ -40,7 +40,7 @@ def test_sin_saldo_se_guarda_pero_lo_dice(tmp_path):
 
 
 @pytest.mark.parametrize("respuesta, texto", [
-    ("mala", "no reconoce"), ("sin_red", "No pude hablar"), (ConnectionError("HTTP 500"), "error inesperado")])
+    ("mala", "no reconoce"), ("sin_espacio", "espacio de trabajo"), ("sin_red", "No pude hablar"), (ConnectionError("HTTP 500"), "error inesperado")])
 def test_lo_que_falla_no_se_guarda(tmp_path, respuesta, texto):
     ruta = tmp_path / ".env.claude"
     f, _ = con(respuesta)

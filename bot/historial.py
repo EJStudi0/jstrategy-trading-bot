@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 import sqlite3
 import threading
 import zipfile
@@ -61,6 +62,10 @@ class Historial:
                     INSERT INTO busca(rowid, texto, de) VALUES (new.rowid, new.texto, new.de); END;
                 CREATE TABLE IF NOT EXISTS datos (k TEXT PRIMARY KEY, v TEXT);
             """)
+        try:
+            os.chmod(ruta, 0o600)          # conversaciones de personas: solo el dueño de la máquina (es compartida)
+        except OSError:
+            pass
 
     def _con(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.ruta, timeout=30)

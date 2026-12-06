@@ -441,3 +441,119 @@ def test_los_informes_del_agente_se_pueden_callar(ab):
     ab.asistente.cambiar_prefs({"telegram": {"agente": True}})
     a._avisar({"titular": "Hola", "texto": "x", "propuestas": []})
     assert len(enviados) == 1
+
+
+# ── la charla con Sentry por Telegram ────────────────────────────────────────
+
+class TelegramFalso:
+    def __init__(self):
+        self.enviados, self.contestados = [], []
+
+    def enviar(self, texto, botones=None, **kw):
+        self.enviados.append((texto, botones))
+        return True
+
+    def contestar_boton(self, ids, texto=""):
+        self.contestados.append((ids, texto))
+
+
+def msg(texto, id_):
+    return ev("agent.message", id=id_, content=[NS(type="text", text=texto)])
+
+
+@pytest.fixture
+def charla(ab, monkeypatch):
+    monkeypatch.setattr(ag.Agente, "_asegurar_hilo", lambda self: None)
+    ab.telegram = TelegramFalso()
+    falso = ClaudeFalso([])
+    archivadas = []
+    falso.beta.sessions.archive = lambda session_id: archivadas.append(session_id)
+    falso.archivadas = archivadas
+    ab.agente._cliente = lambda clave: falso
+    return ab, falso
+
+
+def test_solo_atiende_lo_que_empieza_por_sentry(charla):
+    ab, falso = charla
+    a = ab.agente
+    a.recibir("texto", "hola, ¿qué tal?")
+    a.recibir("texto", "sentryx hola")
+    assert a._chat_cola.empty() and not ab.telegram.enviados
+    a.recibir("texto", "Sentry, dame un resumen")
+    a.recibir("texto", "/sentry ¿y BTC?")
+    assert [a._chat_cola.get_nowait(), a._chat_cola.get_nowait()] == ["dame un resumen", "¿y BTC?"]
+    a.recibir("texto", "sentry")
+    assert ab.telegram.enviados[-1][0] == "Dime."
+
+
+def test_charla_de_dos_mensajes_en_la_misma_sesion_y_orden_con_boton(charla):
+    ab, falso = charla
+    a = ab.agente
+    px = ab.precios[S]
+    falso.guion[:] = [msg("Todo **cubierto**; BTC <45k.", "e1"), ev("session.status_idle", id="e2", stop_reason=NS(type="end_turn"))]
+    a.atender("dame un resumen")
+    assert a.en_marcha == "chat" and a._chat["id"] == "sesn_1"
+    assert ab.telegram.enviados[-1][0] == "Todo <b>cubierto</b>; BTC &lt;45k."
+    primero = [e for e in falso.enviados if e["type"] == "user.message"][0]["content"][0]["text"]
+    assert "Charla por Telegram" in primero and primero.endswith("El dueño dice: dame un resumen")
+    # Segundo mensaje: misma sesión, solo el texto; el agente prepara una orden por riesgo.
+    falso.guion[:] = [ev("agent.custom_tool_use", id="e3", name="proponer",
+                         input={"tipo": "operacion", "simbolo": S.replace("USDT", ""), "lado": 1, "riesgo_pct": 1,
+                                "stop": px * 0.98, "razon": "Lo pide el dueño: largo con stop bajo el soporte."}),
+                      msg("Te dejo el botón para confirmarla.", "e4"),
+                      ev("session.status_idle", id="e5", stop_reason=NS(type="end_turn"))]
+    falso.creados.clear()
+    a.atender("abre un largo en AAA arriesgando 1 %")
+    assert falso.creados == []                                     # no abre otra sesión
+    assert [e for e in falso.enviados if e["type"] == "user.message"][-1]["content"][0]["text"] == "abre un largo en AAA arriesgando 1 %"
+    p = a.propuestas[-1]
+    patrimonio = ab.asistente.patrimonio(dict(ab.precios))
+    assert p["riesgo_pct"] == 1 and abs(p["usdt"] - 0.01 * patrimonio / 0.02) < 0.01 and p["caduca_h"] == ag.CADUCA_CHAT_H
+    texto, botones = ab.telegram.enviados[-1]
+    assert botones == [[("✅ Abrir", f"ag:a:{p['id']}"), ("✖️ Descartar", f"ag:d:{p['id']}")]]
+    assert not ab.asistente.manual["posiciones"], "sin pulsar el botón no se abre nada"
+    a.recibir("boton", f"ag:a:{p['id']}", (40, "cb"))
+    pos = ab.asistente.manual["posiciones"][-1]
+    assert pos["simbolo"] == S and pos["stop"] == p["stop"]
+    assert ab.telegram.contestados[-1][1].startswith("✅ Hecho")
+    a.recibir("boton", f"ag:a:{p['id']}", (40, "cb"))           # el segundo toque no repite
+    assert len(ab.asistente.manual["posiciones"]) == 1 and "No se pudo" in ab.telegram.contestados[-1][1]
+    # Pasado el rato sin mensajes, la charla se cierra y su coste se apunta.
+    a._cerrar_charla()
+    assert a.en_marcha is None and a.abierta is None and falso.archivadas == ["sesn_1"] and a.gasto_mes() == 0.37
+    assert [x["de"] for x in a.charla] == ["dueño", "Sentry", "dueño", "Sentry"]
+
+
+def test_riesgo_solo_en_la_charla_y_con_tope():
+    precios, sim = {"AAAUSDT": 100.0}, ("AAAUSDT",)
+    base = {"tipo": "operacion", "simbolo": "AAA", "lado": 1, "stop": 98, "razon": "pedido por el dueño"}
+    with pytest.raises(ValueError, match="charla"):
+        ag.validar_propuesta({**base, "riesgo_pct": 1}, precios, 1000, sim)
+    with pytest.raises(ValueError, match="riesgo va"):
+        ag.validar_propuesta({**base, "riesgo_pct": 3}, precios, 1000, sim, chat=True)
+    assert ag.validar_propuesta({**base, "riesgo_pct": 1}, precios, 1000, sim, chat=True)["usdt"] == 500.0
+
+
+def test_cerrar_una_posicion_desde_la_charla(charla):
+    ab, falso = charla
+    a = ab.agente
+    ab.asistente.abrir(S, 1, 50, dict(ab.precios), ab.precios[S] * 0.97)
+    a.en_marcha, a._sesion = "chat", {}
+    assert "no hay ninguna" in json.loads(a.ejecutar("proponer", {"tipo": "cierre", "simbolo": SIMBOLOS[1], "razon": "lo pide el dueño"}))["error"]
+    i = propuesta(a, tipo="cierre", simbolo=S, razon="lo pide el dueño ahora")
+    a.recibir("boton", f"ag:a:{i}", (1, "x"))
+    assert not ab.asistente.manual["posiciones"]
+
+
+def test_la_charla_respeta_los_topes(charla):
+    ab, _ = charla
+    a = ab.agente
+    a.gasto[datetime.now(timezone.utc).strftime("%Y-%m")] = ag.TOPE_MES_USD
+    a.recibir("texto", "Sentry hola")
+    assert a._chat_cola.empty() and "tope" in ab.telegram.enviados[-1][0]
+
+
+def test_trozos_para_telegram():
+    t = "\n\n".join(["x" * 2000] * 3)
+    assert [len(x) for x in ag._trozos(t)] == [2000, 2000, 2000]
+    assert ag._trozos("hola") == ["hola"]

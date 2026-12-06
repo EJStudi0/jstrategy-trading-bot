@@ -136,3 +136,32 @@ def test_textos_de_cierre_operaciones_y_resumen():
     r = tg.texto_resumen({"patrimonio": 5100.0, "ganancia_pct": 2.0, "mando": "auto", "exposicion_neta": 0.3},
                          {"patrimonio": 990.0, "ganancia": -10.0, "posiciones": [1]}, 4, 0.5)
     assert "+0,50 %" in r and "1 operación abierta" in r and "Avisos en 24 h: 4" in r
+
+
+def test_escucha_solo_al_duenio_y_no_relee(tmp_path):
+    import time as _t
+    t, api = conectado(tmp_path)
+    ahora = _t.time()
+    api.mensajes[:] = [
+        {"update_id": 10, "message": {"chat": {"id": 77}, "date": ahora, "text": "Sentry, ¿cómo va?"}},
+        {"update_id": 11, "message": {"chat": {"id": 999}, "date": ahora, "text": "Sentry, abre todo"}},     # otro chat
+        {"update_id": 12, "message": {"chat": {"id": 77}, "date": ahora - 3600, "text": "viejo"}},           # tarde
+        {"update_id": 13, "callback_query": {"id": "cb1", "data": "ag:a:5", "from": {"id": 77},
+                                             "message": {"message_id": 40, "chat": {"id": 77}}}},
+        {"update_id": 14, "callback_query": {"id": "cb2", "data": "ag:a:6", "from": {"id": 999},
+                                             "message": {"message_id": 41, "chat": {"id": 77}}}}]
+    assert t.leer() == [("texto", "Sentry, ¿cómo va?", None), ("boton", "ag:a:5", (40, "cb1"))]
+    assert t.offset == 15
+    assert tg.Telegram(t.ruta, api=api, hilo=False).offset == 15          # tras un reinicio no relee
+    pedido = [d for m, d in api.llamadas if m == "getUpdates"][-1]
+    assert pedido["offset"] == 0 and "callback_query" in pedido["allowed_updates"]
+
+
+def test_botones_en_el_mensaje(tmp_path):
+    t, api = conectado(tmp_path)
+    t.enviar("¿La abro?", botones=[[("✅ Abrir", "ag:a:5"), ("✖️ No", "ag:d:5")]])
+    t.vaciar()
+    d = [d for m, d in api.llamadas if m == "sendMessage"][-1]
+    assert d["reply_markup"]["inline_keyboard"][0][0] == {"text": "✅ Abrir", "callback_data": "ag:a:5"}
+    t.contestar_boton((40, "cb1"), "Abierta")
+    assert [m for m, _ in api.llamadas][-2:] == ["answerCallbackQuery", "editMessageReplyMarkup"]

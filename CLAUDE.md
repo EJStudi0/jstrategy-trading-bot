@@ -17,7 +17,11 @@ Al dueño se le habla en español, corto, sin nombres de ficheros ni de funcione
   operaciones en la cuenta manual, precios a vigilar e ideas de regla; el dueño aplica con un botón. Las
   ideas de regla pasan diseño/prueba como todo. Topes en código: presupuesto por sesión y 15 $/mes, 10 %
   de la cuenta manual, stop obligatorio, vetos ≤ 72 h. Clave en `.env.claude` (`bot/claude.py`, se pone
-  desde Asistente → Ajustes); ids y estado en `estado_agente.json` (fuera de git).
+  desde Asistente → Ajustes); ids y estado en `estado_agente.json` (fuera de git). Laboratorio
+  (`investigacion/laboratorio_agente.py`): el agente mide variantes de PARÁMETROS solo con el diseño; la prueba
+  la gasta el dueño con un botón, una vez por variante; la regla de «mejora» está fijada en ese fichero y no
+  se toca mirando resultados. No lances otro proceso que escriba `estado_agente.json` con el bot en marcha
+  (se pisan): para ensayos, una copia.
 - `panel/` — la página: React + TypeScript + Tailwind + Lightweight Charts. `npm run build` (con
   `nice -n 19`) la compila a `bot/panel_estatico/`, que SÍ va a git; tras tocar `panel/` hay que
   compilar o falla la prueba de la huella. Política de contenido estricta: nada de scripts ni

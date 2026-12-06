@@ -1,4 +1,9 @@
-"""Avisos del bot al Telegram del dueño. Solo ENVÍA: no acepta órdenes por Telegram.
+"""Avisos del bot al Telegram del dueño, y la charla con Sentry (el agente).
+
+Desde el 2026-12-06 (decisión del dueño) también ESCUCHA, pero solo el chat enlazado: los mensajes que
+empiezan por «Sentry» van al agente, y los botones de sus propuestas (Aplicar / Descartar) llegan aquí. Nada
+se ejecuta por un mensaje de texto: una operación se abre solo al pulsar su botón. Los mensajes de cualquier
+otro chat se ignoran, y los que llegan con más de 10 minutos de retraso (el bot estuvo parado), también.
 
 La clave del bot de Telegram la pone el dueño desde el panel y se guarda en `telegram.json` (fuera de
 git, solo legible por el usuario). Para saber a qué chat escribir, el dueño le manda al bot un código
@@ -164,6 +169,7 @@ class Telegram:
         self.codigo: str = g.get("codigo", "")
         self.nombre: str = g.get("nombre", "")
         self.resumen_dia: str = g.get("resumen_dia", "")
+        self.offset: int = int(g.get("offset") or 0)        # último mensaje leído (+1), para no releer tras un reinicio
         self._cola: queue.Queue = queue.Queue(maxsize=200)
         self._ultimo: dict = {}
         self.fallos = 0
@@ -184,7 +190,8 @@ class Telegram:
     def guardar(self) -> None:
         if self.ruta:
             config.escribir_json(self.ruta, {"token": self.token, "chat": self.chat, "bot": self.bot,
-                                             "codigo": self.codigo, "nombre": self.nombre, "resumen_dia": self.resumen_dia})
+                                             "codigo": self.codigo, "nombre": self.nombre, "resumen_dia": self.resumen_dia,
+                                             "offset": self.offset})
 
     def poner_clave(self, token) -> dict:
         """Paso 1: comprueba la clave con Telegram y prepara el código que el dueño mandará al bot."""
@@ -198,6 +205,7 @@ class Telegram:
         if not r.get("ok"):
             raise ValueError("Telegram no reconoce esa clave. Revisa que esté completa.")
         self.token, self.chat, self.bot, self.nombre = token, None, r["result"].get("username", ""), ""
+        self.offset = 0                                   # otro bot: sus mensajes se cuentan desde cero
         self.codigo = f"{secrets.randbelow(900_000) + 100_000}"
         self.guardar()
         log.info("Telegram: clave nueva puesta para @%s; falta enlazar el chat", self.bot)
@@ -245,8 +253,10 @@ class Telegram:
 
     # ── mensajes ──
 
-    def enviar(self, texto: str, clave: Optional[str] = None, cada_s: float = 3600, silencio: bool = False) -> bool:
-        """Encola un mensaje. `clave` agrupa los repetitivos: uno cada `cada_s` segundos como mucho."""
+    def enviar(self, texto: str, clave: Optional[str] = None, cada_s: float = 3600, silencio: bool = False,
+               botones: Optional[list] = None) -> bool:
+        """Encola un mensaje. `clave` agrupa los repetitivos: uno cada `cada_s` segundos como mucho.
+        `botones`: filas de (texto, dato) que vuelven por `escuchar` al pulsarse."""
         if not self.configurado:
             return False
         if clave is not None:
@@ -255,7 +265,7 @@ class Telegram:
                 return False
             self._ultimo[clave] = ahora
         try:
-            self._cola.put_nowait((texto[:4000], silencio))
+            self._cola.put_nowait((texto[:4000], silencio, botones))
             return True
         except queue.Full:
             return False
@@ -265,16 +275,83 @@ class Telegram:
         while not self._cola.empty():
             self._uno(*self._cola.get_nowait(), pausa=0)
 
+    # ── escuchar (solo el chat enlazado) ──
+
+    def leer(self, espera: int = 0) -> list:
+        """Lo nuevo del chat enlazado: [("texto", str, None) | ("boton", dato, (id_mensaje, id_pulsacion))].
+        Confirma lo leído a Telegram (offset) y lo guarda, para no releerlo tras un reinicio."""
+        if not self.configurado:
+            return []
+        r = self._api(self.token, "getUpdates", {"timeout": espera, "offset": self.offset,
+                                                 "allowed_updates": ["message", "callback_query"]})
+        out = []
+        ahora = time.time()
+        for u in r.get("result") or []:
+            self.offset = max(self.offset, int(u.get("update_id", 0)) + 1)
+            m, cb = u.get("message"), u.get("callback_query")
+            if m:
+                if (m.get("chat") or {}).get("id") != self.chat or ahora - float(m.get("date") or 0) > 600:
+                    continue
+                if m.get("text"):
+                    out.append(("texto", str(m["text"])[:2000], None))
+            elif cb:
+                msg = cb.get("message") or {}
+                if (msg.get("chat") or {}).get("id") != self.chat or (cb.get("from") or {}).get("id") != self.chat:
+                    continue
+                out.append(("boton", str(cb.get("data") or ""), (msg.get("message_id"), cb.get("id"))))
+        if r.get("result"):
+            self.guardar()
+        return out
+
+    def contestar_boton(self, ids, texto: str = "") -> None:
+        """Quita los botones del mensaje pulsado y apaga el reloj de espera del botón."""
+        id_mensaje, id_pulsacion = ids
+        for metodo, datos in (("answerCallbackQuery", {"callback_query_id": id_pulsacion, "text": texto[:190]}),
+                              ("editMessageReplyMarkup", {"chat_id": self.chat, "message_id": id_mensaje,
+                                                          "reply_markup": {"inline_keyboard": []}})):
+            try:
+                self._api(self.token, metodo, datos)
+            except Exception as e:
+                log.warning("Telegram: %s falló (%s)", metodo, type(e).__name__)
+
+    def escuchar(self, manejar: Callable[[str, str, Optional[tuple]], None]) -> None:
+        """Hilo que espera mensajes del dueño (espera larga) y se los pasa a `manejar`. Sin chat, duerme."""
+        def bucle():
+            fallos = 0
+            while True:
+                if not self.configurado:
+                    time.sleep(30)
+                    continue
+                try:
+                    cosas = self.leer(espera=10)
+                    fallos = 0
+                except Exception as e:
+                    fallos += 1
+                    if fallos in (1, 10, 100):
+                        log.warning("Telegram: no pude leer mensajes (%s)", type(e).__name__)
+                    time.sleep(min(60, 5 * fallos))
+                    continue
+                for tipo, dato, ids in cosas:
+                    try:
+                        manejar(tipo, dato, ids)
+                    except Exception:
+                        log.exception("Telegram: no pude atender un mensaje")
+        threading.Thread(target=bucle, name="telegram-escucha", daemon=True).start()
+
     def _bucle(self) -> None:
         while True:
             self._uno(*self._cola.get())
             time.sleep(1.1)   # Telegram admite del orden de un mensaje por segundo a un mismo chat
 
-    def _uno(self, texto: str, silencio: bool, pausa: float = 5) -> None:
+    def _uno(self, texto: str, silencio: bool, botones: Optional[list] = None, pausa: float = 5) -> None:
+        datos = {"chat_id": self.chat, "text": texto, "parse_mode": "HTML",
+                 "disable_web_page_preview": True, "disable_notification": silencio}
+        if botones:
+            datos["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d[:64]} for t, d in fila]
+                                                         for fila in botones]}
         for intento in range(3):
             try:
-                r = self._api(self.token, "sendMessage", {"chat_id": self.chat, "text": texto, "parse_mode": "HTML",
-                                                          "disable_web_page_preview": True, "disable_notification": silencio})
+                r = self._api(self.token, "sendMessage", datos)
             except Exception as e:
                 self.fallos += 1
                 log.warning("Telegram no contestó (%s), intento %d", type(e).__name__, intento + 1)

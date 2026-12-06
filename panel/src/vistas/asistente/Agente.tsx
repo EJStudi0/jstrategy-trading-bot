@@ -14,7 +14,8 @@ function queEs(p: PropuestaAgente): string {
   const m = p.simbolo ? base(p.simbolo) : "";
   if (p.tipo === "veto") return `${VETO[p.modo ?? ""] ?? p.modo} ${m} durante ${p.horas} h`;
   if (p.tipo === "operacion")
-    return `${p.lado === 1 ? "Largo" : "Corto"} en ${m} con ${dinero(p.usdt)} · stop ${precio(p.stop)}${valido(p.objetivo) ? ` · objetivo ${precio(p.objetivo)}` : ""}`;
+    return `${p.lado === 1 ? "Largo" : "Corto"} en ${m} con ${dinero(p.usdt)}${valido(p.riesgo_pct) ? ` (arriesga ${cifra(p.riesgo_pct, 1)} %)` : ""} · stop ${precio(p.stop)}${valido(p.objetivo) ? ` · objetivo ${precio(p.objetivo)}` : ""}`;
+  if (p.tipo === "cierre") return `Cerrar ${(p.parte ?? 1) >= 1 ? "toda" : `el ${cifra((p.parte ?? 1) * 100, 0)} % de`} la posición ${p.posicion} en ${m}`;
   if (p.tipo === "vigilar") return `Avisar si ${m} cruza ${precio(p.precio)}`;
   return p.titulo ?? "Idea";
 }
@@ -84,7 +85,7 @@ function Cabecera({ ag }: { ag: TAgente }) {
   const ultimo = ag.informes[0];
   return (
     <Panel titulo="Lo último del agente" icono={<Brain />} className="col-span-12"
-      acciones={ag.en_marcha ? <Chip tono="aviso">Analizando…</Chip> : ag.activo ? <Chip tono="sube">Activo</Chip> : <Chip>Apagado</Chip>}>
+      acciones={ag.en_marcha === "chat" ? <Chip tono="acento">Charlando por Telegram</Chip> : ag.en_marcha ? <Chip tono="aviso">Analizando…</Chip> : ag.activo ? <Chip tono="sube">Activo</Chip> : <Chip>Apagado</Chip>}>
       <div className="grid gap-3 text-[13px]">
         {ultimo ? (
           <article className="grid gap-1.5">
@@ -101,7 +102,7 @@ function Cabecera({ ag }: { ag: TAgente }) {
         <div className="flex flex-wrap items-center gap-3">
           <Boton className="h-10" disabled={pedir.isPending || !!ag.en_marcha || ag.manuales_hoy >= ag.manuales_max || !ag.conectado}
             onClick={() => pedir.mutate({})}>
-            <Sparkles className="size-4" />{ag.en_marcha ? "Analizando…" : "Analizar ahora"}
+            <Sparkles className="size-4" />{ag.en_marcha === "chat" ? "Charlando…" : ag.en_marcha ? "Analizando…" : "Analizar ahora"}
           </Boton>
           <span className="text-xs text-texto-3">{ag.manuales_hoy} de {ag.manuales_max} hoy</span>
           <Resultado m={pedir} ok="Pedido" />
@@ -111,6 +112,9 @@ function Cabecera({ ag }: { ag: TAgente }) {
           <span className="block text-xs text-texto-3">Uno al día, otro si Bitcoin se mueve un 5 % en 4 horas, y un repaso los domingos. Apagado, solo analiza cuando lo pides.</span>
         </InterruptorFila>
         {!ag.conectado && <p className="text-xs text-aviso">Falta la clave de Claude: ponla en Ajustes.</p>}
+        <p className="text-xs leading-relaxed text-texto-3">
+          Se llama <b className="text-texto-2">Sentry</b>. Escríbele por Telegram empezando por su nombre: «Sentry, dame un resumen». Si le pides una operación, te manda un botón para confirmarla.
+        </p>
       </div>
     </Panel>
   );

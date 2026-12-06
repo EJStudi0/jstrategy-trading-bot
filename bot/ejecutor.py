@@ -714,6 +714,7 @@ def correr(intervalo_segundos: int = 60) -> None:
     bot.telegram = tg.Telegram()
     bot.claude = cl.ClaveClaude()
     bot.agente = ag.Agente(bot)
+    bot.telegram.escuchar(bot.agente.recibir)       # «Sentry, ...» y los botones de sus propuestas
     bot._fuera(f"▶️ <b>Bot Jorge en marcha</b> (simulación)\nMando: {bot.mando} · {len(bot.p.simbolos)} monedas", silencio=True)
     try:
         from bot import panel

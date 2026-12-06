@@ -27,7 +27,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import html
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -37,12 +39,13 @@ from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from bot import config, patrones, puente_centinela
+from bot.telegram import num
 
 log = logging.getLogger("jorge.agente")
 
 RUTA = os.path.join(config.RAIZ, "estado_agente.json")
 MODELO = {"id": "claude-opus-5-5", "effort": "high"}
-NOMBRE = "Analista de Jorge"
+NOMBRE = "Sentry"               # así lo llama el dueño en Telegram («Sentry, dame un resumen»)
 
 HORA_DIARIO_UTC = 13            # tras Asia y Europa, antes de que abra Nueva York
 DIA_REPASO = 6                  # domingo (lunes = 0)
@@ -50,20 +53,26 @@ HORA_REPASO_UTC = 15
 TIRON_PCT = 5.0                 # BTC se mueve un 5 % en 4 h: análisis extra (uno al día como mucho)
 MANUALES_AL_DIA = 3             # «Analizar ahora» desde el panel
 
-PRESUPUESTO_CENT = {"diario": 150, "extra": 100, "manual": 100, "repaso": 100}   # tope duro por sesión
+PRESUPUESTO_CENT = {"diario": 150, "extra": 100, "manual": 100, "repaso": 100, "chat": 100}   # tope duro por sesión
 TOPE_MES_USD = 15.0             # por debajo del límite del espacio de trabajo en la consola
 MAX_MINUTOS = 20                # tiempo máximo de una sesión; luego se interrumpe
 
-MAX_PROPUESTAS = 5              # por sesión
+MAX_PROPUESTAS = 5              # por sesión (en la charla, 10)
+CHAT_VIVA_MIN = 30              # la charla sigue en la misma sesión mientras no pase esto sin mensajes
+CHAT_AL_DIA = 40                # mensajes a Sentry al día
+CHAT_TURNO_MIN = 6              # lo que puede tardar en contestar un mensaje
+MAX_RIESGO_PCT = 2.0            # operación pedida en la charla: lo que se pierde si salta el stop, % de la cuenta manual
+CADUCA_CHAT_H = 0.25            # una orden de la charla se confirma en 15 min o caduca
+_LLAMADA = re.compile(r"^\s*/?sentry\b[\s,.:;!-]*(.*)$", re.I | re.S)
 MAX_PRUEBAS_SESION = 4          # variantes que puede medir en el laboratorio por sesión (diseño)
 MAX_PRUEBAS_MES = 40
 MIN_LECCIONES = 30              # propuestas puntuadas antes de poder reescribir lecciones
-TIPOS = ("veto", "operacion", "vigilar", "idea")
+TIPOS = ("veto", "operacion", "vigilar", "idea", "cierre")
 VETOS = ("congelar", "cubrir", "cerrar")
 MAX_VETO_H = 72
 MAX_OPERACION_PCT = 0.10        # del patrimonio de la cuenta manual
 MAX_STOP_PCT = 0.08
-CADUCA_H = {"operacion": 4, "veto": 12, "vigilar": 24}   # pasado esto ya no se puede aplicar
+CADUCA_H = {"operacion": 4, "veto": 12, "vigilar": 24, "cierre": 4}   # pasado esto ya no se puede aplicar
 H24, D7 = 24 * 3600_000, 7 * 24 * 3600_000
 
 # Webs que puede consultar (noticias, datos de derivados, flujos, macro). El agente no sale de aquí.
@@ -77,7 +86,7 @@ SITIOS = sorted({
     "bitget.com", "bybit.com", "coinbase.com", "cryptopanic.com",
 })
 
-SISTEMA = """Eres el analista de Bot Jorge, un bot de criptomonedas que opera en SIMULACIÓN (dinero ficticio).
+SISTEMA = """Te llamas Sentry. Eres el analista de Bot Jorge, un bot de criptomonedas que opera en SIMULACIÓN (dinero ficticio).
 Trabajas para su dueño, que habla español y quiere ganancias pequeñas y constantes que se compongan.
 
 Tu trabajo:
@@ -100,13 +109,17 @@ Tu trabajo:
    fácil es que una gane por suerte: mide pocas, con una hipótesis detrás, no barras parámetros a ciegas. Los
    datos desde 2024 son la prueba: no los ves; el dueño la gasta una sola vez por variante si la de diseño mejora.
 
+6. Charlar con el dueño por Telegram cuando te escribe («Sentry, ...»): contesta corto y en llano, apto para el
+   teléfono (sin tablas). Si te pide abrir una operación, prepárala con proponer (tipo operacion, riesgo_pct y
+   stop): le llega un botón para confirmarla, así que no digas que está abierta. Para cerrar una suya, tipo cierre.
+
 Reglas que no se discuten:
 - Nunca dinero real. Nunca prometas ganancias.
 - Una idea de regla nueva NO se valida mirando el último mes: se diseña con datos anteriores a 2024 y se prueba
   una sola vez con los posteriores. No presentes como probado lo que solo ganó en diseño.
 - Cita las fuentes (URL) de los datos que uses en cada propuesta.
-- Termina SIEMPRE llamando a publicar_informe con un informe corto en español llano, sin jerga, que el dueño
-  pueda leer en el teléfono: qué pasa en el mercado, qué piensas, qué propones y por qué.
+- En los análisis (no en la charla) termina SIEMPRE llamando a publicar_informe con un informe corto en español
+  llano, sin jerga, que el dueño pueda leer en el teléfono: qué pasa en el mercado, qué piensas, qué propones y por qué.
 """
 
 HERRAMIENTAS = [
@@ -128,9 +141,12 @@ HERRAMIENTAS = [
     {"name": "mi_historial", "description": "Tus propuestas anteriores con su resultado, tu marcador, tu cuaderno (lecciones e hipótesis), tus ideas y lo que mediste en el laboratorio.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "proponer", "description": (
-        "Deja UNA propuesta para el dueño (máximo 5 por sesión). Campos según el tipo: "
+        "Deja UNA propuesta para el dueño (máximo 5 por sesión; 10 en la charla). Campos según el tipo: "
         "veto -> simbolo, modo (congelar|cubrir|cerrar), horas (1-72); "
-        "operacion -> simbolo, lado (1 largo, -1 corto), usdt, stop (obligatorio), objetivo (opcional); "
+        "operacion -> simbolo, lado (1 largo, -1 corto), stop (obligatorio), objetivo (opcional) y el tamaño: "
+        "usdt (como mucho el 10 % de la cuenta manual) o, SOLO si el dueño la pidió en la charla, riesgo_pct "
+        f"(lo que pierde si salta el stop, en % de la cuenta manual, hasta {MAX_RIESGO_PCT:g}); entra a mercado, no hay órdenes a un precio; "
+        "cierre -> simbolo de una posición abierta de la cuenta manual y parte (0-1, por defecto 1); "
         "vigilar -> simbolo, precio, nota; idea -> titulo, hipotesis, como_medirla. "
         "Siempre: razon (corta, en español llano) y fuentes (URL). Si tiene dirección, sesgo -1/0/1 y horizonte_h."),
      "input_schema": {"type": "object", "properties": {
@@ -141,6 +157,7 @@ HERRAMIENTAS = [
          "razon": {"type": "string"}, "fuentes": {"type": "array", "items": {"type": "string"}},
          "modo": {"type": "string", "enum": list(VETOS)}, "horas": {"type": "number"},
          "lado": {"type": "integer", "enum": [-1, 1]}, "usdt": {"type": "number"},
+         "riesgo_pct": {"type": "number"}, "parte": {"type": "number"}, "posicion": {"type": "integer"},
          "stop": {"type": "number"}, "objetivo": {"type": "number"},
          "precio": {"type": "number"}, "nota": {"type": "string"},
          "titulo": {"type": "string"}, "hipotesis": {"type": "string"}, "como_medirla": {"type": "string"}},
@@ -188,6 +205,10 @@ def _json(x) -> str:
 
 def _red(x, d: int = 6):
     return None if x is None else round(float(x), d)
+
+
+def _caduca_h(p: dict) -> float:
+    return float(p.get("caduca_h") or CADUCA_H[p["tipo"]])
 
 
 def _resumen_lab(r: Optional[dict]) -> Optional[dict]:
@@ -249,6 +270,10 @@ class Agente:
         self.laboratorio: list = g.get("laboratorio", [])    # variantes medidas (diseño y, si se gastó, prueba)
         self.abierta: Optional[dict] = g.get("abierta")       # sesión en la nube sin cerrar (p. ej. tras un reinicio)
         self._lab_lock = threading.Lock()                    # una medición a la vez
+        self.charla: list = g.get("charla", [])              # lo último hablado con el dueño por Telegram
+        self._chat: Optional[dict] = None                    # sesión de la charla abierta: id, último mensaje, vistos
+        self._chat_cola: queue.Queue = queue.Queue(maxsize=20)
+        self._chat_hilo: Optional[threading.Thread] = None
         self.en_marcha: Optional[str] = None                 # tipo de la sesión en curso
         self.pedido: Optional[str] = None                    # «Analizar ahora» pendiente
         self._sesion: dict = {}                              # lo de la sesión en curso: propuestas, informe
@@ -264,7 +289,7 @@ class Agente:
                 "activo": self.activo, "ids": self.ids, "propuestas": self.propuestas[-300:],
                 "informes": self.informes[-60:], "cuaderno": self.cuaderno, "gasto": self.gasto,
                 "marcas": self.marcas, "ultimo_error": self.ultimo_error, "n_id": self.n_id,
-                "laboratorio": self.laboratorio[-200:], "abierta": self.abierta})
+                "laboratorio": self.laboratorio[-200:], "abierta": self.abierta, "charla": self.charla[-30:]})
 
     def _id(self) -> int:
         self.n_id += 1
@@ -420,10 +445,15 @@ class Agente:
         return out["ok"]
 
     def _h_proponer(self, e):
-        if len(self._sesion.get("propuestas", [])) >= MAX_PROPUESTAS:
-            raise ValueError(f"ya hay {MAX_PROPUESTAS} propuestas en esta sesión")
-        p = validar_propuesta(e, dict(self.bot.precios), self.bot.asistente.patrimonio(dict(self.bot.precios)),
-                              tuple(self.bot.p.simbolos))
+        chat = self.en_marcha == "chat"
+        tope = 2 * MAX_PROPUESTAS if chat else MAX_PROPUESTAS
+        if len(self._sesion.get("propuestas", [])) >= tope:
+            raise ValueError(f"ya hay {tope} propuestas en esta sesión")
+        precios = dict(self.bot.precios)
+        p = validar_propuesta(e, precios, self.bot.asistente.patrimonio(precios), tuple(self.bot.p.simbolos),
+                              chat=chat, posiciones=self.bot.asistente.manual["posiciones"])
+        if chat and p["tipo"] in ("operacion", "cierre"):
+            p["caduca_h"] = CADUCA_CHAT_H
         with self.lock:
             p.update({"id": self._id(), "utc": _utc(), "t": _ahora_ms(), "estado": "nueva",
                       "sesion": self.en_marcha, "a_24h": None, "a_7d": None})
@@ -476,7 +506,7 @@ class Agente:
                 raise ValueError(f"esa propuesta ya está {p['estado']}")
             if p["tipo"] == "idea":
                 raise ValueError("una idea no se aplica: se diseña y se prueba antes")
-            if _ahora_ms() - p["t"] > CADUCA_H[p["tipo"]] * 3600_000:
+            if _ahora_ms() - p["t"] > _caduca_h(p) * 3600_000:
                 raise ValueError("la propuesta ha caducado: el mercado ya no es el de entonces")
             p["estado"] = "aplicando"
         b = self.bot
@@ -489,6 +519,8 @@ class Agente:
                     if p["tipo"] == "operacion":
                         r = b.asistente.abrir(p["simbolo"], p["lado"], p["usdt"], precios, p["stop"], p.get("objetivo"),
                                               nota=f"Agente #{p['id']}")
+                    elif p["tipo"] == "cierre":
+                        r = b.asistente.cerrar(p["posicion"], precios, p.get("parte", 1.0), motivo="manual")
                     else:
                         r = b.asistente.poner_nivel(p["simbolo"], p["precio"], precios, p.get("nota") or f"Agente #{p['id']}")
         except BaseException:
@@ -604,7 +636,7 @@ class Agente:
             for p in reversed(self.propuestas[-60:]):
                 q = dict(p)
                 q["aplicable"] = (p["estado"] == "nueva" and p["tipo"] != "idea"
-                                  and ahora - p["t"] <= CADUCA_H[p["tipo"]] * 3600_000)
+                                  and ahora - p["t"] <= _caduca_h(p) * 3600_000)
                 props.append(q)
             clave = getattr(self.bot, "claude", None)
             return {"activo": self.activo, "conectado": bool(clave and clave.configurada),
@@ -688,15 +720,184 @@ class Agente:
 
     def _avisar(self, inf: dict) -> None:
         try:
-            import html
             props = [p for p in self.propuestas if p["id"] in inf["propuestas"]]
-            lineas = [f"🧠 <b>{html.escape(inf['titular'])}</b>", "", html.escape(inf["texto"][:2500])]
+            lineas = [f"🧠 <b>{html.escape(inf['titular'])}</b>", "", _a_html(inf["texto"][:3000])]
             if props:
-                lineas += ["", f"<b>{len(props)} propuesta(s)</b> — se aplican desde el panel (Asistente → Agente):"]
-                lineas += [f"• {html.escape(texto_propuesta(p))}" for p in props]
-            self.bot._fuera("\n".join(lineas), "agente")
+                lineas += ["", f"<b>{len(props)} propuesta(s)</b>: te las mando con su botón (también en el panel)."]
+            if self.bot._fuera("\n".join(lineas), "agente"):
+                for p in props:
+                    self._mandar_propuesta(p["id"], filtro="agente")
         except Exception:
             log.exception("No se pudo avisar del informe del agente")
+
+    # ── la charla con Sentry por Telegram ─────────────────────────────────────
+
+    def _decir(self, texto: str) -> None:
+        """Contesta al dueño en Telegram (la charla no depende de las preferencias de avisos)."""
+        t = getattr(self.bot, "telegram", None)
+        if t is None:
+            return
+        for trozo in _trozos(texto):
+            t.enviar(trozo)
+
+    def _mandar_propuesta(self, id_: int, filtro: Optional[str] = None) -> None:
+        p = next((x for x in self.propuestas if x["id"] == id_), None)
+        if p is None:
+            return
+        texto = f"🛰 <b>#{p['id']}</b> {html.escape(texto_propuesta(p))}\n<i>{html.escape(p['razon'][:400])}</i>"
+        if p["tipo"] == "idea":
+            botones = None
+        else:
+            si = "✅ Abrir" if p["tipo"] == "operacion" else "✅ Cerrar" if p["tipo"] == "cierre" else "✅ Aplicar"
+            botones = [[(si, f"ag:a:{p['id']}"), ("✖️ Descartar", f"ag:d:{p['id']}")]]
+            texto += f"\nCaduca en {_caduca_h(p) * 60:.0f} min." if _caduca_h(p) < 1 else ""
+        if filtro:
+            self.bot._fuera(texto, filtro, botones=botones)
+        elif getattr(self.bot, "telegram", None) is not None:
+            self.bot.telegram.enviar(texto, botones=botones)
+
+    def _boton(self, dato: str, ids) -> None:
+        m = re.match(r"^ag:([ad]):(\d+)$", dato or "")
+        t = self.bot.telegram
+        if not m:
+            t.contestar_boton(ids, "Botón desconocido")
+            return
+        id_ = int(m.group(2))
+        try:
+            if m.group(1) == "a":
+                r = self.aplicar(id_)
+                texto = f"✅ Hecho (#{id_}): {texto_propuesta(r['propuesta'])}"
+            else:
+                self.descartar(id_)
+                texto = f"✖️ Descartada (#{id_})."
+        except ValueError as e:
+            texto = f"No se pudo (#{id_}): {e}"
+        t.contestar_boton(ids, texto)
+        self._decir(html.escape(texto))
+
+    def _puede_charlar(self) -> Optional[str]:
+        clave = getattr(self.bot, "claude", None)
+        if not clave or not clave.configurada:
+            return "Me falta la clave de Claude (Asistente → Ajustes en el panel)."
+        if self.gasto_mes() >= TOPE_MES_USD:
+            return f"Se llegó al tope de gasto del mes ({TOPE_MES_USD:g} $). Vuelvo el día 1."
+        hoy = datetime.now(timezone.utc).date().isoformat()
+        if sum(1 for u in self.marcas.get("chat", []) if u.startswith(hoy)) >= CHAT_AL_DIA:
+            return f"Por hoy ya van {CHAT_AL_DIA} mensajes; mañana seguimos."
+        return None
+
+    def recibir(self, tipo: str, dato: str, ids=None) -> None:
+        """Lo que llega del chat del dueño (ya filtrado por Telegram). Solo atiende lo que empieza por «Sentry»."""
+        if tipo == "boton":
+            self._boton(dato, ids)
+            return
+        m = _LLAMADA.match(dato or "")
+        if not m:
+            return
+        texto = m.group(1).strip()
+        motivo = self._puede_charlar()
+        if motivo:
+            self._decir(html.escape(motivo))
+            return
+        if not texto:
+            self._decir("Dime.")
+            return
+        hoy = datetime.now(timezone.utc).date().isoformat()
+        with self.lock:
+            self.marcas["chat"] = [u for u in self.marcas.get("chat", []) if u.startswith(hoy)] + [_utc()]
+        try:
+            self._chat_cola.put_nowait(texto)
+        except queue.Full:
+            self._decir("Voy con retraso: espera a que conteste lo anterior.")
+            return
+        self._asegurar_hilo()
+
+    def _asegurar_hilo(self) -> None:
+        if self._chat_hilo is None or not self._chat_hilo.is_alive():
+            self._chat_hilo = threading.Thread(target=self._chat_bucle, name="agente-charla", daemon=True)
+            self._chat_hilo.start()
+
+    def _chat_bucle(self) -> None:
+        while True:
+            try:
+                texto = self._chat_cola.get(timeout=20)
+            except queue.Empty:
+                if self._chat and time.monotonic() - self._chat["ultimo"] > CHAT_VIVA_MIN * 60:
+                    self._cerrar_charla()
+                if self._chat is None and self._chat_cola.empty():
+                    return
+                continue
+            self.atender(texto)
+
+    def atender(self, texto: str) -> None:
+        """Un mensaje del dueño: lo manda a la sesión de la charla (la abre si no hay) y contesta en Telegram."""
+        avisado = False
+        while True:                                   # un análisis programado en curso termina primero
+            with self.lock:
+                if self.en_marcha in (None, "chat"):
+                    self.en_marcha = "chat"
+                    break
+                actual = self.en_marcha
+            if not avisado:
+                self._decir(f"Estoy terminando un análisis ({actual}); te contesto en cuanto acabe.")
+                avisado = True
+            time.sleep(5)
+        try:
+            c = self.cliente()
+            if self._chat is None:
+                previo = self._recoger_abierta(c)
+                if previo:
+                    with self.lock:
+                        self._sumar_gasto(previo)
+                ids = self.preparar(c)
+                s = c.beta.sessions.create(
+                    agent={"type": "agent", "id": ids["agente"], "version": ids["version"]},
+                    environment_id=ids["entorno"], title=f"Jorge · charla · {_utc()[:16]}",
+                    budget={"type": "limit", "max_list_cost": {"amount": str(PRESUPUESTO_CENT["chat"]), "currency": "USD"}})
+                self._chat = {"id": s.id, "vistos": set(), "sesion": {}, "ultimo": time.monotonic()}
+                with self.lock:
+                    self.abierta = {"id": s.id, "tipo": "chat"}
+                self.guardar()
+                log.info("Agente: charla %s", s.id)
+                entrada = self.arranque("chat") + "\nEl dueño dice: " + texto
+            else:
+                entrada = texto
+            self._sesion = self._chat["sesion"]
+            antes = len(self._sesion.get("propuestas", []))
+            self._sesion["textos"], self._sesion["parada"] = [], None
+            self._conversar(c, self._chat["id"], entrada, CHAT_TURNO_MIN, self._chat["vistos"])
+            respuesta = "\n\n".join(self._sesion.get("textos") or []) or "No me salió respuesta. Prueba otra vez."
+            with self.lock:
+                self.charla += [{"utc": _utc(), "de": "dueño", "texto": texto[:1000]},
+                                {"utc": _utc(), "de": "Sentry", "texto": respuesta[:1500]}]
+                self.charla = self.charla[-30:]
+            self.guardar()
+            self._decir(_a_html(respuesta))
+            for pid in self._sesion.get("propuestas", [])[antes:]:
+                self._mandar_propuesta(pid)
+            self._chat["ultimo"] = time.monotonic()
+            if self._sesion.get("parada") not in (None, "end_turn"):   # p. ej. se acabó su presupuesto
+                self._cerrar_charla()
+        except Exception as e:
+            log.exception("La charla con el agente falló")
+            self._decir(f"Se me cortó la conexión con Claude ({type(e).__name__}). Prueba otra vez en un rato.")
+            self._cerrar_charla()
+
+    def _cerrar_charla(self) -> None:
+        ch = self._chat
+        if ch is None:
+            return
+        try:
+            coste = self._cerrar(self.cliente(), ch["id"], PRESUPUESTO_CENT["chat"] / 100)
+        except Exception:
+            coste = PRESUPUESTO_CENT["chat"] / 100
+        with self.lock:
+            self._sumar_gasto(coste)
+            self._chat, self.abierta = None, None
+            if self.en_marcha == "chat":
+                self.en_marcha = None
+        self.guardar()
+        log.info("Agente: charla %s cerrada, %.2f $", ch["id"], coste)
 
     def cliente(self):
         clave = self.bot.claude.clave
@@ -737,6 +938,15 @@ class Agente:
                            "con probar_idea (pocas variantes y bien pensadas; mira antes en mi_historial lo ya medido). Una "
                            "regla nueva que no sea un parámetro, déjala como idea. Termina con publicar_informe: "
                            "qué aprendiste esta semana, en pocas líneas.")
+        if tipo == "chat":
+            previa = "\n".join(f"- {x['de']}: {x['texto'][:300]}" for x in self.charla[-8:])
+            return base + ("Charla por Telegram: el dueño te escribe desde el teléfono. Contesta corto y en llano, sin "
+                           "tablas (listas cortas, como mucho). Usa las herramientas para mirar lo que haga falta. Si pide "
+                           "una operación, prepárala con proponer: tipo operacion, riesgo_pct (si no lo dice, pregúntale) y "
+                           "stop (si no lo da, propón uno razonado y explícalo); entra a mercado: si quiere esperar a un "
+                           "precio, ofrécele un aviso (vigilar). Le llegará un botón para confirmarla: no digas que está "
+                           "abierta. En la charla no hace falta publicar_informe.\n"
+                           + (f"Lo último que hablasteis:\n{previa}\n" if previa else ""))
         extra = ""
         if tipo == "extra":
             extra = f"Motivo: Bitcoin se ha movido un {self._tiron() or 0:+.1f} % en 4 horas. Mira qué lo explica.\n"
@@ -761,7 +971,7 @@ class Agente:
         self.guardar()
         log.info("Agente: sesión %s (%s)", s.id, tipo)
         try:
-            self._conversar(c, s.id, tipo)
+            self._conversar(c, s.id, self.arranque(tipo), MAX_MINUTOS, set())
         finally:
             coste += self._cerrar(c, s.id, PRESUPUESTO_CENT[tipo] / 100)
             with self.lock:
@@ -783,16 +993,17 @@ class Agente:
                 return True
         return False
 
-    def _conversar(self, c, sid: str, tipo: str) -> None:
-        """El ir y venir de eventos. Si el flujo se corta, reconecta y se pone al día con la lista de eventos."""
-        limite = time.monotonic() + MAX_MINUTOS * 60
-        vistos: set = set()
+    def _conversar(self, c, sid: str, texto: str, minutos: float, vistos: set) -> None:
+        """Manda `texto` y atiende el ir y venir de eventos hasta que el agente acaba. Si el flujo se corta,
+        reconecta y se pone al día con la lista de eventos. `vistos` sobrevive entre mensajes de una charla:
+        al ponerse al día no se repite nada de antes."""
+        limite = time.monotonic() + minutos * 60
         enviado = interrumpida = False
         fallos = 0
         while True:
             if time.monotonic() > limite and not interrumpida:
                 interrumpida = True
-                log.warning("Agente: la sesión pasa de %d min; se interrumpe", MAX_MINUTOS)
+                log.warning("Agente: la sesión pasa de %g min; se interrumpe", minutos)
                 try:
                     c.beta.sessions.events.send(session_id=sid, events=[{"type": "user.interrupt"}])
                 except Exception:
@@ -804,13 +1015,14 @@ class Agente:
                 with c.beta.sessions.events.stream(session_id=sid) as flujo:
                     if not enviado:
                         c.beta.sessions.events.send(session_id=sid, events=[
-                            {"type": "user.message", "content": [{"type": "text", "text": self.arranque(tipo)}]}])
+                            {"type": "user.message", "content": [{"type": "text", "text": texto}]}])
                         enviado = True
                     else:                        # lo que pasó mientras estábamos fuera
                         fin = False
                         for ev in c.beta.sessions.events.list(session_id=sid):
-                            if ev.type.startswith("session.status_"):
+                            if ev.type.startswith("session.status_") and ev.id not in vistos:
                                 fin = self._final(ev)
+                                self._sesion["parada"] = getattr(getattr(ev, "stop_reason", None), "type", None)
                             if ev.id not in vistos:
                                 vistos.add(ev.id)
                                 self._evento(c, sid, ev)
@@ -824,6 +1036,7 @@ class Agente:
                             vistos.add(ev.id)
                             self._evento(c, sid, ev)
                         if self._final(ev):
+                            self._sesion["parada"] = getattr(getattr(ev, "stop_reason", None), "type", None)
                             return
                         if time.monotonic() > limite and not interrumpida:
                             break                 # vuelve arriba: interrumpe
@@ -866,7 +1079,11 @@ class Agente:
         return coste
 
     def _evento(self, c, sesion_id: str, ev) -> None:
-        if ev.type == "agent.custom_tool_use":
+        if ev.type == "agent.message":
+            for b in getattr(ev, "content", None) or []:
+                if getattr(b, "type", None) == "text" and b.text.strip():
+                    self._sesion.setdefault("textos", []).append(b.text.strip())
+        elif ev.type == "agent.custom_tool_use":
             texto = self.ejecutar(ev.name, ev.input)
             c.beta.sessions.events.send(session_id=sesion_id, events=[{
                 "type": "user.custom_tool_result", "custom_tool_use_id": ev.id,
@@ -879,8 +1096,10 @@ class Agente:
             log.warning("Agente: error de sesión (%s)", getattr(getattr(ev, "error", None), "type", "?"))
 
 
-def validar_propuesta(e: dict, precios: dict, patrimonio_manual: float, simbolos: tuple) -> dict:
-    """Los límites del agente, en código: lo que no cumple vuelve como error y no se guarda."""
+def validar_propuesta(e: dict, precios: dict, patrimonio_manual: float, simbolos: tuple, chat: bool = False,
+                      posiciones: Optional[list] = None) -> dict:
+    """Los límites del agente, en código: lo que no cumple vuelve como error y no se guarda.
+    `chat`: la pidió el dueño en la charla; entonces una operación puede ir por riesgo (`riesgo_pct`)."""
     tipo = e.get("tipo")
     if tipo not in TIPOS:
         raise ValueError(f"tipo desconocido; usa {', '.join(TIPOS)}")
@@ -897,6 +1116,8 @@ def validar_propuesta(e: dict, precios: dict, patrimonio_manual: float, simbolos
         p.update({k: str(e[k]).strip()[:800] for k in ("titulo", "hipotesis", "como_medirla")})
         return p
     s = str(e.get("simbolo") or "").upper().replace("/", "").replace(":USDT", "")
+    if s and not s.endswith("USDT"):
+        s += "USDT"
     if s not in simbolos:
         raise ValueError(f"moneda desconocida; las de Jorge son {', '.join(simbolos)}")
     px = precios.get(s)
@@ -917,16 +1138,32 @@ def validar_propuesta(e: dict, precios: dict, patrimonio_manual: float, simbolos
         if lado not in (1, -1):
             raise ValueError("lado: 1 largo o -1 corto")
         try:
-            usdt, stop = float(e.get("usdt")), float(e.get("stop"))
+            stop = float(e.get("stop"))
         except (TypeError, ValueError):
-            raise ValueError("una operación necesita usdt y stop (números)")
-        tope = MAX_OPERACION_PCT * max(patrimonio_manual, 0)
-        if not 5 <= usdt <= tope:
-            raise ValueError(f"el importe va de 5 a {tope:.0f} USDT (10 % de la cuenta manual)")
+            raise ValueError("una operación necesita stop (un precio)")
         if not lado * (px - stop) > 0:
             raise ValueError("el stop tiene que quedar al otro lado del precio")
         if abs(px - stop) / px > MAX_STOP_PCT:
             raise ValueError(f"el stop no puede estar a más de un {MAX_STOP_PCT * 100:.0f} % del precio")
+        riesgo = e.get("riesgo_pct")
+        if riesgo is not None:
+            if not chat:
+                raise ValueError("riesgo_pct solo cuando el dueño pide la operación en la charla; usa usdt")
+            riesgo = float(riesgo)
+            if not 0.1 <= riesgo <= MAX_RIESGO_PCT:
+                raise ValueError(f"el riesgo va del 0,1 al {MAX_RIESGO_PCT:g} % de la cuenta manual")
+            usdt = riesgo / 100 * max(patrimonio_manual, 0) / (abs(px - stop) / px)
+            if usdt < 5:
+                raise ValueError("con ese riesgo y ese stop sale menos de 5 USDT")
+            p["riesgo_pct"] = riesgo
+        else:
+            try:
+                usdt = float(e.get("usdt"))
+            except (TypeError, ValueError):
+                raise ValueError("una operación necesita usdt o, si la pidió el dueño, riesgo_pct")
+            tope = MAX_OPERACION_PCT * max(patrimonio_manual, 0)
+            if not 5 <= usdt <= tope:
+                raise ValueError(f"el importe va de 5 a {tope:.0f} USDT (10 % de la cuenta manual)")
         obj = e.get("objetivo")
         if obj is not None:
             obj = float(obj)
@@ -941,7 +1178,40 @@ def validar_propuesta(e: dict, precios: dict, patrimonio_manual: float, simbolos
         if not precio > 0 or precio == px:
             raise ValueError("pon un precio distinto del actual")
         p.update({"precio": precio, "nota": str(e.get("nota") or "")[:120]})
+    elif tipo == "cierre":
+        abiertas = [x for x in (posiciones or []) if x["simbolo"] == s]
+        if not abiertas:
+            raise ValueError(f"no hay ninguna posición abierta de {s} en la cuenta manual")
+        if len(abiertas) > 1 and not e.get("posicion"):
+            raise ValueError("hay varias de esa moneda: di cuál con 'posicion' (su id): "
+                             + ", ".join(str(x["id"]) for x in abiertas))
+        pos = next((x for x in abiertas if x["id"] == e.get("posicion")), abiertas[0])
+        parte = float(e.get("parte") or 1.0)
+        if not 0 < parte <= 1:
+            raise ValueError("la parte a cerrar va de 0 a 1")
+        p.update({"posicion": pos["id"], "parte": parte, "lado_posicion": pos["lado"], "sesgo": 0})
     return p
+
+
+def _a_html(texto: str) -> str:
+    """Texto del agente para Telegram: se escapa y las **negritas** de markdown pasan a <b>."""
+    t = html.escape(texto)
+    t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
+    return re.sub(r"(?m)^#{1,4} +(.+)$", r"<b>\1</b>", t)
+
+
+def _trozos(texto: str, n: int = 3500) -> list:
+    """Telegram corta a 4096: se parte por párrafos."""
+    out, actual = [], ""
+    for par in texto.split("\n\n"):
+        if actual and len(actual) + len(par) + 2 > n:
+            out.append(actual)
+            actual = ""
+        actual = (actual + "\n\n" + par) if actual else par
+        while len(actual) > n:
+            out.append(actual[:n])
+            actual = actual[n:]
+    return out + ([actual] if actual else [])
 
 
 def texto_propuesta(p: dict) -> str:
@@ -950,7 +1220,12 @@ def texto_propuesta(p: dict) -> str:
         que = {"congelar": "que el bot no toque", "cubrir": "cubrir del todo", "cerrar": "salir de"}[p["modo"]]
         return f"{que} {m} durante {p['horas']:g} h"
     if p["tipo"] == "operacion":
-        return f"{'largo' if p['lado'] == 1 else 'corto'} en {m} con {p['usdt']:g} USDT, stop {p['stop']:g}"
+        riesgo = f" (arriesga {num(p['riesgo_pct'], 1)} %)" if p.get("riesgo_pct") else ""
+        obj = f", objetivo {num(p['objetivo'])}" if p.get("objetivo") else ""
+        return f"{'largo' if p['lado'] == 1 else 'corto'} en {m} con {num(p['usdt'], 2)} USDT{riesgo}, stop {num(p['stop'])}{obj}"
+    if p["tipo"] == "cierre":
+        cuanto = "todo" if p["parte"] >= 1 else f"el {p['parte'] * 100:.0f} %"
+        return f"cerrar {cuanto} de la posición {p['posicion']} en {m}"
     if p["tipo"] == "vigilar":
-        return f"avisar si {m} cruza {p['precio']:g}"
+        return f"avisar si {m} cruza {num(p['precio'])}"
     return f"idea: {p.get('titulo', '')}"

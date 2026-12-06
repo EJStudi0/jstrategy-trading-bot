@@ -378,7 +378,7 @@ export interface OrdenManual {
 export interface PropuestaAgente {
   id: number;
   utc: string;
-  tipo: "veto" | "operacion" | "vigilar" | "idea";
+  tipo: "veto" | "operacion" | "vigilar" | "idea" | "cierre";
   estado: "nueva" | "aplicando" | "aplicada" | "descartada";
   aplicable: boolean;
   razon: string;
@@ -399,6 +399,9 @@ export interface PropuestaAgente {
   titulo?: string;
   hipotesis?: string;
   como_medirla?: string;
+  riesgo_pct?: number;
+  posicion?: number;
+  parte?: number;
   a_24h: number | null;
   a_7d: number | null;
 }

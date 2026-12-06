@@ -1,7 +1,7 @@
 """Avisos del bot al Telegram del dueño, y la charla con Sentry (el agente).
 
-Desde el 2026-12-06 (decisión del dueño) también ESCUCHA, pero solo el chat enlazado: todo lo que escribe
-el dueño va al agente (la charla es libre, desde el 2026-12-06 por la tarde), y los botones de sus propuestas (Aplicar / Descartar) llegan aquí. Nada
+Desde el 2026-12-06 (decisión del dueño) también ESCUCHA, pero solo el chat enlazado: un mensaje que
+empieza por «Sentry» abre la charla con el agente y lo que sigue va a él hasta media hora sin escribir, y los botones de sus propuestas (Aplicar / Descartar) llegan aquí. Nada
 se ejecuta por un mensaje de texto: una operación se abre solo al pulsar su botón. Los mensajes de cualquier
 otro chat se ignoran, y los que llegan con más de 10 minutos de retraso (el bot estuvo parado), también.
 

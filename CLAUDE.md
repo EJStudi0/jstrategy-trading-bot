@@ -14,8 +14,8 @@ Al dueño se le habla en español, corto, sin nombres de ficheros ni de funcione
   de Anthropic (Opus), una sesión al día (13:00 UTC), otra si BTC se mueve un 5 % en 4 h, «Analizar ahora»
   desde el panel (3/día) y un repaso los domingos. Lee el bot con herramientas propias (las ejecuta este
   proceso); busca en la web de cualquier tema pero solo abre páginas de `SITIOS`; el contenedor va sin
-  herramientas. **Sentry** (su nombre) charla por Telegram: todo lo que escribe el dueño en ese chat le llega,
-  de cualquier tema; las órdenes que prepara llevan botón de confirmar. **Propone, no opera**: vetos,
+  herramientas. **Sentry** (su nombre) charla por Telegram: «Sentry, ...» abre la charla y después se sigue sin
+  nombrarlo hasta 30 min de silencio; de cualquier tema; las órdenes que prepara llevan botón de confirmar. **Propone, no opera**: vetos,
   operaciones en la cuenta manual, precios a vigilar e ideas de regla; el dueño aplica con un botón. Las
   ideas de regla pasan diseño/prueba como todo. Topes en código: presupuesto por sesión y 15 $/mes, 10 %
   de la cuenta manual, stop obligatorio, vetos ≤ 72 h. Clave en `.env.claude` (`bot/claude.py`, se pone

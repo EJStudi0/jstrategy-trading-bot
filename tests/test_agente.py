@@ -474,20 +474,27 @@ def charla(ab, monkeypatch):
     return ab, falso
 
 
-def test_atiende_todo_sin_hace_falta_llamarlo(charla):
+def test_se_abre_por_su_nombre_y_luego_sigue_sin_el(charla, monkeypatch):
     ab, falso = charla
     a = ab.agente
-    a.recibir("texto", "hola, ¿qué tal?")
-    a.recibir("texto", "Sentry, dame un resumen")
-    a.recibir("texto", "/sentry ¿y BTC?")
+    a.recibir("texto", "hola, ¿qué tal?")              # sin llamarlo y sin charla: no es para él
     a.recibir("texto", "sentryx hola")
-    a.recibir("texto", "/start abc123")                 # el del enlace: no es para charlar
-    assert [a._chat_cola.get_nowait() for _ in range(4)] == ["hola, ¿qué tal?", "dame un resumen", "¿y BTC?", "sentryx hola"]
+    a.recibir("otro", "")
+    assert a._chat_cola.empty() and not ab.telegram.enviados
+    a.recibir("texto", "Sentry, dame un resumen")
+    a.recibir("texto", "¿y BTC?")                       # ya en charla: sin nombre
+    a.recibir("texto", "/sentry ¿y ETH?")
+    assert [a._chat_cola.get_nowait() for _ in range(3)] == ["dame un resumen", "¿y BTC?", "¿y ETH?"]
+    a.recibir("otro", "")
+    assert "solo leo texto" in ab.telegram.enviados[-1][0]
+    # Media hora sin hablar: vuelve a hacer falta el nombre.
+    a._chat_ultimo -= ag.CHAT_VIVA_MIN * 60 + 1
+    a.recibir("texto", "¿sigues?")
     assert a._chat_cola.empty()
     a.recibir("texto", "sentry")
     assert ab.telegram.enviados[-1][0] == "Dime."
-    a.recibir("otro", "")
-    assert "solo leo texto" in ab.telegram.enviados[-1][0] and a._chat_cola.empty()
+    a.recibir("texto", "¿cómo va Jorge?")               # «Dime.» también abre la charla
+    assert a._chat_cola.get_nowait() == "¿cómo va Jorge?"
 
 
 def test_escribiendo_mientras_piensa(charla):

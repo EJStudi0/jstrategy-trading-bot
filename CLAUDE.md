@@ -17,7 +17,7 @@ Al dueño se le habla en español, corto, sin nombres de ficheros ni de funcione
   herramientas. **Sentry** (su nombre) charla por Telegram: «Sentry, ...» abre la charla y después se sigue sin
   nombrarlo hasta 30 min de silencio; de cualquier tema; las órdenes que prepara llevan botón de confirmar. **Propone, no opera**: vetos,
   operaciones en la cuenta manual, precios a vigilar e ideas de regla; el dueño aplica con un botón. Las
-  ideas de regla pasan diseño/prueba como todo. Topes en código: presupuesto por sesión y 15 $/mes, 10 %
+  ideas de regla pasan diseño/prueba como todo. Topes en código: presupuesto por sesión y 40 $/mes, 10 %
   de la cuenta manual, stop obligatorio, vetos ≤ 72 h. Clave en `.env.claude` (`bot/claude.py`, se pone
   desde Asistente → Ajustes); ids y estado en `estado_agente.json` (fuera de git). Laboratorio
   (`investigacion/laboratorio_agente.py`): el agente mide variantes de PARÁMETROS solo con el diseño; la prueba

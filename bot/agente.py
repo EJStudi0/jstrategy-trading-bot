@@ -54,7 +54,7 @@ TIRON_PCT = 5.0                 # BTC se mueve un 5 % en 4 h: análisis extra (u
 MANUALES_AL_DIA = 3             # «Analizar ahora» desde el panel
 
 PRESUPUESTO_CENT = {"diario": 150, "extra": 100, "manual": 100, "repaso": 100, "chat": 100}   # tope duro por sesión
-TOPE_MES_USD = 15.0             # por debajo del límite del espacio de trabajo en la consola
+TOPE_MES_USD = 40.0             # el dueño, 2026-12-06 (sale de los 100 $/mes de créditos de API de su plan Max)
 MAX_MINUTOS = 20                # tiempo máximo de una sesión; luego se interrumpe
 
 MAX_PROPUESTAS = 5              # por sesión (en la charla, 10)

@@ -40,6 +40,8 @@ from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from bot import config, patrones, puente_centinela
+from bot import historial as historial_mod
+from bot.historial import Historial
 from bot.telegram import num
 
 log = logging.getLogger("jorge.agente")
@@ -95,7 +97,9 @@ Trabajas para su dueño, que habla español y quiere ganancias pequeñas y const
 Tu trabajo:
 1. Entender la estrategia de Jorge (herramienta estrategia_jorge): es tendencia en velas de 4 h con la base
    cubierta en futuros, medida con datos de diseño y una prueba única. Respeta lo medido: muchas ideas ya se
-   probaron y se descartaron.
+   probaron y se descartaron. El bot se basa en Jorge, el mentor de trading del dueño, que escribe en el grupo de
+   Telegram del dueño: su historial (historial_grupo) explica cómo opera él de verdad. Búscalo cuando quieras
+   entender qué hace o qué dijo de algo, cita fecha y autor, y separa lo que dice de lo que está medido.
 2. Leer el mercado con datos en vivo: el estado del bot, velas, avisos de patrones y la web (noticias,
    liquidaciones, financiación, interés abierto, flujos de ETF, agenda macro). Sé crítico: separa hechos con
    fuente de opiniones, y di cuándo no sabes.
@@ -111,7 +115,6 @@ Tu trabajo:
    ahí; propónla como idea. Cada variante medida queda contada y a la vista del dueño, y cuantas más mides, más
    fácil es que una gane por suerte: mide pocas, con una hipótesis detrás, no barras parámetros a ciegas. Los
    datos desde 2024 son la prueba: no los ves; el dueño la gasta una sola vez por variante si la de diseño mejora.
-
 6. Charlar por Telegram: con el dueño en privado (abre la charla llamándote por tu nombre y luego sigue sin
    repetirlo) y en su grupo, con gente de su confianza, como un miembro más. Es una conversación normal y
    puede ser de CUALQUIER tema, no solo del bot o del mercado (dudas, explicaciones, ideas, lo que sea): contesta
@@ -148,6 +151,16 @@ HERRAMIENTAS = [
          "n": {"type": "integer", "minimum": 10, "maximum": 200}}, "required": ["simbolo", "intervalo"]}},
     {"name": "avisos_recientes", "description": "Avisos de patrones del asistente en las últimas horas y el marcador de cada patrón.",
      "input_schema": {"type": "object", "properties": {"horas": {"type": "integer", "minimum": 1, "maximum": 72}}}},
+    {"name": "historial_grupo", "description": (
+        "El historial del grupo de Telegram del dueño, donde escribe Jorge, su mentor de trading (el bot se basa en "
+        "él): sus mensajes explican cómo opera, sus entradas, niveles y razones. Sin nada, un resumen (cuántos "
+        "mensajes, fechas, quién escribe). Con palabras (todas deben salir; «\"frase exacta\"», prefijo*, OR), de "
+        "(autor), desde/hasta (AAAA-MM-DD): los mensajes que cumplan, en orden de fecha. Con alrededor (un id): la "
+        "conversación en torno a ese mensaje. Cita la fecha y quién lo dijo."),
+     "input_schema": {"type": "object", "properties": {
+         "palabras": {"type": "string"}, "de": {"type": "string"}, "desde": {"type": "string"},
+         "hasta": {"type": "string"}, "n": {"type": "integer", "minimum": 1, "maximum": 100},
+         "alrededor": {"type": "integer"}, "orden": {"type": "string", "enum": ["recientes", "antiguos"]}}}},
     {"name": "mi_historial", "description": "Tus propuestas anteriores con su resultado, tu marcador, tu cuaderno (lecciones e hipótesis), tus ideas y lo que mediste en el laboratorio.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "proponer", "description": (
@@ -267,6 +280,8 @@ class Agente:
         self.bot = bot
         self.ruta = ruta
         self._cliente = cliente
+        self.historial = (Historial(os.path.join(os.path.dirname(os.path.abspath(ruta)), historial_mod.RUTA))
+                          if ruta else None)
         self.lock = threading.RLock()
         g = config.leer_json(ruta) if ruta else {}
         self.activo: bool = g.get("activo", True)
@@ -354,6 +369,14 @@ class Agente:
         except Exception as e:  # nunca tumbar la sesión por una herramienta
             log.exception("Herramienta %s", nombre)
             return _json({"error": f"fallo interno ({type(e).__name__})"})
+
+    def _h_historial_grupo(self, e):
+        if self.historial is None:
+            raise ValueError("no hay historial del grupo")
+        claves = ("palabras", "de", "desde", "hasta", "n", "alrededor", "orden")
+        if not any(e.get(k) not in (None, "") for k in ("palabras", "de", "desde", "hasta", "alrededor")):
+            return self.historial.resumen()
+        return self.historial.buscar(**{k: e[k] for k in claves if e.get(k) not in (None, "")})
 
     def _h_estrategia_jorge(self, _):
         try:
@@ -822,10 +845,20 @@ class Agente:
             self._boton(dato, ids)
             return
         info = ids if isinstance(ids, dict) else {}
+        if tipo == "documento":                       # la exportación del historial del grupo (solo el dueño, en privado)
+            if not info.get("grupo") and info.get("dueño", True):
+                threading.Thread(target=self._importar, args=(dato, info), name="agente-importar", daemon=True).start()
+            return
         destino = info.get("chat") if info.get("grupo") else None
         texto = (dato or "").strip()
         quien = None if destino is None else (
             f"{info.get('de') or 'el dueño'} (el dueño)" if info.get("dueño") else (info.get("de") or "alguien"))
+        if destino is not None and self.historial is not None:     # todo lo del grupo queda en el historial
+            try:
+                self.historial.guardar(info.get("id"), info.get("utc") or _utc(), info.get("de") or "", texto,
+                                       info.get("resp"), adjunto="adjunto" if tipo == "otro" else None)
+            except Exception:
+                log.exception("Historial: no pude guardar un mensaje")
         if destino is None:
             vivo = time.monotonic() - self._chat_ultimo < CHAT_VIVA_MIN * 60
             llamado = False
@@ -869,6 +902,31 @@ class Agente:
             self._decir("Voy con retraso: espera a que conteste lo anterior.", destino)
             return
         self._asegurar_hilo()
+
+    def _importar(self, id_archivo: str, info: dict) -> None:
+        nombre = str(info.get("nombre") or "")
+        if not (nombre.lower().endswith((".json", ".zip"))):
+            self._decir("Ese archivo no lo uso. Si es el historial del grupo, mándame el <b>result.json</b> de la "
+                        "exportación de Telegram Desktop (o un .zip con él).")
+            return
+        if self.historial is None:
+            return
+        self._decir("Recibido. Leyendo el historial…")
+        try:
+            datos = self.bot.telegram.descargar(id_archivo)
+            r = self.historial.importar(datos, nombre)
+        except ValueError as e:
+            self._decir(html.escape(f"No pude importarlo: {e}."))
+            return
+        except Exception as e:
+            log.exception("Historial: importación fallida")
+            self._decir(f"No pude importarlo ({type(e).__name__}). Prueba otra vez.")
+            return
+        autores = ", ".join(f"{html.escape(a or '¿?')} ({num(n, 0)})" for a, n in r["autores"][:5])
+        self._decir(f"📚 <b>Historial importado</b>{(': ' + html.escape(r['chat'])) if r['chat'] else ''}\n"
+                    f"{num(r['nuevos'], 0)} mensajes nuevos de {num(r['leidos'], 0)}"
+                    + (f", del {r['desde']} al {r['hasta']}" if r["desde"] else "") + ".\n"
+                    + (f"Quién más escribe: {autores}." if autores else ""))
 
     def _asegurar_hilo(self) -> None:
         if self._chat_hilo is None or not self._chat_hilo.is_alive():

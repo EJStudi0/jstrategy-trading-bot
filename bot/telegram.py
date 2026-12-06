@@ -25,6 +25,7 @@ import re
 import secrets
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 import requests
@@ -317,12 +318,19 @@ class Telegram:
                     continue
                 if chat.get("id") == self.chat:
                     info = {"chat": self.chat, "grupo": False, "de": self.nombre, "dueño": True, "a_mi": True}
+                    doc = m.get("document")
+                    if doc and doc.get("file_id"):            # el dueño manda un archivo (la exportación del grupo)
+                        out.append(("documento", str(doc["file_id"]),
+                                    {**info, "nombre": str(doc.get("file_name") or ""), "tamaño": doc.get("file_size")}))
+                        continue
                 elif self.grupo is not None and chat.get("id") == self.grupo:
                     if de.get("is_bot"):
                         continue
                     resp = (m.get("reply_to_message") or {}).get("from") or {}
                     texto = str(m.get("text") or m.get("caption") or "")
-                    info = {"chat": self.grupo, "grupo": True, "dueño": es_duenio,
+                    info = {"chat": self.grupo, "grupo": True, "dueño": es_duenio, "id": m.get("message_id"),
+                            "utc": datetime.fromtimestamp(float(m.get("date") or ahora), timezone.utc).isoformat(timespec="seconds"),
+                            "resp": (m.get("reply_to_message") or {}).get("message_id"),
                             "de": " ".join(x for x in (de.get("first_name"), de.get("last_name")) if x) or de.get("username") or "",
                             "a_mi": str(resp.get("id")) == yo or (bool(self.bot) and f"@{self.bot}".lower() in texto.lower())}
                 else:
@@ -350,6 +358,27 @@ class Telegram:
         if r.get("result"):
             self.guardar()
         return out
+
+    def descargar(self, id_archivo: str, tope: int = 20 * 1024 * 1024) -> bytes:
+        """Baja un archivo que mandaron al bot (Telegram no da más de 20 MB a un bot). Los fallos, sin la dirección:
+        lleva la clave."""
+        r = self._api(self.token, "getFile", {"file_id": id_archivo})
+        ruta = (r.get("result") or {}).get("file_path")
+        if not r.get("ok") or not ruta:
+            raise ValueError("Telegram no me deja bajar ese archivo (¿pasa de 20 MB? mándalo comprimido en .zip)")
+        try:
+            resp = requests.get(f"https://api.telegram.org/file/bot{self.token}/{ruta}", timeout=120, stream=True)
+            datos = b""
+            for trozo in resp.iter_content(1 << 16):
+                datos += trozo
+                if len(datos) > tope:
+                    raise ValueError("el archivo pasa de 20 MB: mándalo comprimido en .zip")
+            resp.raise_for_status()
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ConnectionError(type(e).__name__) from None
+        return datos
 
     def _enlazar_grupo(self, chat: Optional[dict], id_chat) -> None:
         if chat is None:

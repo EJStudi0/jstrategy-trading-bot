@@ -208,3 +208,26 @@ def test_grupo_enlazado_por_el_duenio_como_un_miembro_mas(tmp_path):
     api.mensajes[:] = [{"update_id": 11, **m(G, 77, "/desenlazar")}]
     t.leer()
     assert t.grupo is None
+
+
+def test_archivo_del_duenio_y_descarga(tmp_path, monkeypatch):
+    import time as _t
+    t, api = conectado(tmp_path)
+    api.mensajes[:] = [{"update_id": 1, "message": {"chat": {"id": 77, "type": "private"}, "date": _t.time(),
+                                                    "document": {"file_id": "F1", "file_name": "result.json", "file_size": 10}}}]
+    assert t.leer() == [("documento", "F1", {"chat": 77, "grupo": False, "de": t.nombre, "dueño": True, "a_mi": True,
+                                             "nombre": "result.json", "tamaño": 10})]
+    # getFile sin ruta: error en llano; con ruta, baja con tope.
+    with pytest.raises(ValueError, match="20 MB"):
+        t.descargar("F1")
+    class Resp:
+        def iter_content(self, n):
+            yield b"x" * 15
+        def raise_for_status(self):
+            pass
+    api_ruta = lambda token, metodo, datos: {"ok": True, "result": {"file_path": "documents/r.json"}}
+    t._api = api_ruta
+    monkeypatch.setattr(tg.requests, "get", lambda url, **k: Resp())
+    assert t.descargar("F1") == b"x" * 15
+    with pytest.raises(ValueError, match="20 MB"):
+        t.descargar("F1", tope=10)

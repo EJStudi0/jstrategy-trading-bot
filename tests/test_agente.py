@@ -610,3 +610,30 @@ def test_trozos_para_telegram():
     t = "\n\n".join(["x" * 2000] * 3)
     assert [len(x) for x in ag._trozos(t)] == [2000, 2000, 2000]
     assert ag._trozos("hola") == ["hola"]
+
+
+def test_historial_del_grupo_para_sentry(charla, monkeypatch):
+    import threading as _th
+    from tests.test_historial import exportacion
+    ab, _ = charla
+    a = ab.agente
+    G = -500
+    # Lo que se habla en el grupo queda guardado, aunque no sea para él.
+    a.recibir("texto", "Jorge dice que el soporte de BTC aguanta", {"chat": G, "grupo": True, "de": "Ana",
+                                                                     "dueño": False, "a_mi": False, "id": 7000,
+                                                                     "utc": "2026-12-06T12:00:00+00:00"})
+    r = json.loads(a.ejecutar("historial_grupo", {"palabras": "soporte btc"}))
+    assert r["total"] == 1 and r["mensajes"][0]["de"] == "Ana"
+    # El dueño manda la exportación por privado: se importa y contesta con el resumen.
+    ab.telegram.descargar = lambda id_: exportacion()
+    monkeypatch.setattr(_th, "Thread", lambda target, args=(), **k: type("H", (), {"start": lambda s: target(*args)})())
+    a.recibir("documento", "f1", {"chat": 77, "grupo": False, "dueño": True, "nombre": "result.json"})
+    assert "Historial importado" in ab.telegram.enviados[-1][0] and "Jorge M" in ab.telegram.enviados[-1][0]
+    assert json.loads(a.ejecutar("historial_grupo", {}))["mensajes"] == 5
+    assert json.loads(a.ejecutar("historial_grupo", {"de": "Jorge", "palabras": "zona virgen"}))["total"] == 1
+    # Desde el grupo no se importa nada, y otro archivo se explica.
+    n = len(ab.telegram.enviados)
+    a.recibir("documento", "f2", {"chat": G, "grupo": True, "dueño": True, "nombre": "result.json"})
+    assert len(ab.telegram.enviados) == n
+    a.recibir("documento", "f3", {"chat": 77, "grupo": False, "dueño": True, "nombre": "foto.jpg"})
+    assert "result.json" in ab.telegram.enviados[-1][0]

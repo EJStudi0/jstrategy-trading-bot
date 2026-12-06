@@ -77,3 +77,7 @@ logs/
 # Lectura del material de Jorge (nombres de gente del grupo de Telegram): fuera del repo público
 investigacion/material_jorge/
 telegram.json
+
+# Historial del grupo de Telegram del dueño (conversaciones de personas: nunca a git)
+historial_grupo.db
+historial_grupo.db-*

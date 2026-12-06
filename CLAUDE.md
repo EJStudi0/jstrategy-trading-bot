@@ -17,7 +17,9 @@ Al dueño se le habla en español, corto, sin nombres de ficheros ni de funcione
   herramientas. **Sentry** (su nombre) charla por Telegram: «Sentry, ...» abre la charla y después se sigue sin
   nombrarlo hasta 30 min de silencio; de cualquier tema. En el grupo que el dueño enlaza con
   «/enlazar» es un miembro más (lee todo sin gastar, contesta si lo nombran o le responden); solo el dueño pulsa
-  los botones; las órdenes que prepara llevan botón de confirmar. **Propone, no opera**: vetos,
+  los botones. Historial del grupo (`bot/historial.py`, `historial_grupo.db`, fuera de git: son conversaciones
+  de personas): lo que se habla desde que está y la exportación de Telegram Desktop que el dueño le manda por
+  privado; Sentry lo busca con su herramienta; las órdenes que prepara llevan botón de confirmar. **Propone, no opera**: vetos,
   operaciones en la cuenta manual, precios a vigilar e ideas de regla; el dueño aplica con un botón. Las
   ideas de regla pasan diseño/prueba como todo. Topes en código: presupuesto por sesión y 40 $/mes, 10 %
   de la cuenta manual, stop obligatorio, vetos ≤ 72 h. Clave en `.env.claude` (`bot/claude.py`, se pone

@@ -1,7 +1,9 @@
 """Avisos del bot al Telegram del dueño, y la charla con Sentry (el agente).
 
-Desde el 2026-12-06 (decisión del dueño) también ESCUCHA, pero solo el chat enlazado: un mensaje que
-empieza por «Sentry» abre la charla con el agente y lo que sigue va a él hasta media hora sin escribir, y los botones de sus propuestas (Aplicar / Descartar) llegan aquí. Nada
+Desde el 2026-12-06 (decisión del dueño) también ESCUCHA, pero solo el chat enlazado y el grupo que el dueño
+enlace con «/enlazar» (Sentry es ahí un miembro más; botones, solo el dueño). En privado, un mensaje que
+empieza por «Sentry» abre la charla con el agente y lo que sigue va a él hasta media hora sin escribir; los
+botones de sus propuestas (Aplicar / Descartar) llegan aquí. Nada
 se ejecuta por un mensaje de texto: una operación se abre solo al pulsar su botón. Los mensajes de cualquier
 otro chat se ignoran, y los que llegan con más de 10 minutos de retraso (el bot estuvo parado), también.
 
@@ -170,6 +172,8 @@ class Telegram:
         self.nombre: str = g.get("nombre", "")
         self.resumen_dia: str = g.get("resumen_dia", "")
         self.offset: int = int(g.get("offset") or 0)        # último mensaje leído (+1), para no releer tras un reinicio
+        self.grupo = g.get("grupo")                          # grupo enlazado por el dueño con /enlazar (Sentry habla ahí)
+        self.grupo_nombre: str = g.get("grupo_nombre", "")
         self._cola: queue.Queue = queue.Queue(maxsize=200)
         self._ultimo: dict = {}
         self.fallos = 0
@@ -185,13 +189,13 @@ class Telegram:
     def estado(self) -> dict:
         """Para el panel. La clave no sale nunca."""
         return {"configurado": self.configurado, "bot": self.bot or None, "nombre": self.nombre or None,
-                "codigo": self.codigo if self.token and not self.chat else None}
+                "codigo": self.codigo if self.token and not self.chat else None, "grupo": self.grupo_nombre or None}
 
     def guardar(self) -> None:
         if self.ruta:
             config.escribir_json(self.ruta, {"token": self.token, "chat": self.chat, "bot": self.bot,
                                              "codigo": self.codigo, "nombre": self.nombre, "resumen_dia": self.resumen_dia,
-                                             "offset": self.offset})
+                                             "offset": self.offset, "grupo": self.grupo, "grupo_nombre": self.grupo_nombre})
 
     def poner_clave(self, token) -> dict:
         """Paso 1: comprueba la clave con Telegram y prepara el código que el dueño mandará al bot."""
@@ -205,6 +209,7 @@ class Telegram:
         if not r.get("ok"):
             raise ValueError("Telegram no reconoce esa clave. Revisa que esté completa.")
         self.token, self.chat, self.bot, self.nombre = token, None, r["result"].get("username", ""), ""
+        self.grupo, self.grupo_nombre = None, ""
         self.offset = 0                                   # otro bot: sus mensajes se cuentan desde cero
         self.codigo = f"{secrets.randbelow(900_000) + 100_000}"
         self.guardar()
@@ -243,6 +248,7 @@ class Telegram:
 
     def quitar(self) -> dict:
         self.token, self.chat, self.bot, self.codigo, self.nombre = "", None, "", "", ""
+        self.grupo, self.grupo_nombre = None, ""
         self.guardar()
         log.info("Telegram: desconectado")
         return self.estado()
@@ -254,9 +260,12 @@ class Telegram:
     # ── mensajes ──
 
     def enviar(self, texto: str, clave: Optional[str] = None, cada_s: float = 3600, silencio: bool = False,
-               botones: Optional[list] = None) -> bool:
+               botones: Optional[list] = None, destino=None) -> bool:
         """Encola un mensaje. `clave` agrupa los repetitivos: uno cada `cada_s` segundos como mucho.
-        `botones`: filas de (texto, dato) que vuelven por `escuchar` al pulsarse."""
+        `botones`: filas de (texto, dato) que vuelven por `escuchar` al pulsarse. `destino`: el grupo enlazado
+        (solo ese); sin él, el chat privado del dueño."""
+        if destino is not None and destino != self.grupo:
+            return False
         if not self.configurado:
             return False
         if clave is not None:
@@ -265,7 +274,7 @@ class Telegram:
                 return False
             self._ultimo[clave] = ahora
         try:
-            self._cola.put_nowait((texto[:4000], silencio, botones))
+            self._cola.put_nowait((texto[:4000], silencio, botones, destino))
             return True
         except queue.Full:
             return False
@@ -278,8 +287,10 @@ class Telegram:
     # ── escuchar (solo el chat enlazado) ──
 
     def leer(self, espera: int = 0) -> list:
-        """Lo nuevo del chat enlazado: [("texto", str, None) | ("otro", "", None) (voz, foto…) |
-        ("boton", dato, (id_mensaje, id_pulsacion))].
+        """Lo nuevo del chat privado del dueño y de su grupo enlazado:
+        [("texto", str, info) | ("otro", "", info) (voz, foto…) | ("boton", dato, (id_mensaje, id_pulsacion, chat))].
+        `info`: {"chat", "grupo", "de", "dueño", "a_mi"}. Los botones, solo si los pulsa el dueño (a los demás se
+        les contesta aquí que no). «/enlazar» del dueño en un grupo lo enlaza; «/desenlazar», lo suelta.
         Confirma lo leído a Telegram (offset) y lo guarda, para no releerlo tras un reinicio."""
         if not self.configurado:
             return []
@@ -287,39 +298,87 @@ class Telegram:
                                                  "allowed_updates": ["message", "callback_query"]})
         out = []
         ahora = time.time()
+        yo = self.token.split(":", 1)[0]
         for u in r.get("result") or []:
             self.offset = max(self.offset, int(u.get("update_id", 0)) + 1)
             m, cb = u.get("message"), u.get("callback_query")
             if m:
-                if (m.get("chat") or {}).get("id") != self.chat or ahora - float(m.get("date") or 0) > 600:
+                chat = m.get("chat") or {}
+                de = m.get("from") or {}
+                if ahora - float(m.get("date") or 0) > 600:
+                    continue
+                es_duenio = de.get("id") == self.chat
+                orden = str(m.get("text") or "").strip().split("@", 1)[0].split(" ", 1)[0].lower()
+                if chat.get("type") in ("group", "supergroup") and es_duenio and orden in ("/enlazar", "/desenlazar"):
+                    self._enlazar_grupo(chat if orden == "/enlazar" else None, chat.get("id"))
+                    continue
+                if m.get("migrate_to_chat_id") and chat.get("id") == self.grupo:   # el grupo pasó a supergrupo
+                    self.grupo = m["migrate_to_chat_id"]
+                    continue
+                if chat.get("id") == self.chat:
+                    info = {"chat": self.chat, "grupo": False, "de": self.nombre, "dueño": True, "a_mi": True}
+                elif self.grupo is not None and chat.get("id") == self.grupo:
+                    if de.get("is_bot"):
+                        continue
+                    resp = (m.get("reply_to_message") or {}).get("from") or {}
+                    texto = str(m.get("text") or m.get("caption") or "")
+                    info = {"chat": self.grupo, "grupo": True, "dueño": es_duenio,
+                            "de": " ".join(x for x in (de.get("first_name"), de.get("last_name")) if x) or de.get("username") or "",
+                            "a_mi": str(resp.get("id")) == yo or (bool(self.bot) and f"@{self.bot}".lower() in texto.lower())}
+                else:
                     continue
                 if m.get("text") or m.get("caption"):
-                    out.append(("texto", str(m.get("text") or m["caption"])[:2000], None))
-                else:                                  # voz, foto sin texto, pegatina…
-                    out.append(("otro", "", None))
+                    texto = str(m.get("text") or m["caption"])
+                    if self.bot:
+                        texto = re.sub(rf"@{re.escape(self.bot)}\b", "Sentry", texto, flags=re.I)
+                    out.append(("texto", texto[:2000], info))
+                elif not m.get("new_chat_members") and not m.get("left_chat_member"):
+                    out.append(("otro", "", info))         # voz, foto sin texto, pegatina…
             elif cb:
                 msg = cb.get("message") or {}
-                if (msg.get("chat") or {}).get("id") != self.chat or (cb.get("from") or {}).get("id") != self.chat:
+                chat = (msg.get("chat") or {}).get("id")
+                if chat not in (self.chat, self.grupo) or chat is None:
                     continue
-                out.append(("boton", str(cb.get("data") or ""), (msg.get("message_id"), cb.get("id"))))
+                if (cb.get("from") or {}).get("id") != self.chat:
+                    try:
+                        self._api(self.token, "answerCallbackQuery",
+                                  {"callback_query_id": cb.get("id"), "text": "Solo el dueño puede confirmar esto."})
+                    except Exception:
+                        pass
+                    continue
+                out.append(("boton", str(cb.get("data") or ""), (msg.get("message_id"), cb.get("id"), chat)))
         if r.get("result"):
             self.guardar()
         return out
 
-    def escribiendo(self) -> None:
+    def _enlazar_grupo(self, chat: Optional[dict], id_chat) -> None:
+        if chat is None:
+            if id_chat == self.grupo:
+                self.enviar("👋 Sentry deja este grupo: ya no leo ni contesto aquí.", destino=self.grupo)
+                self.grupo, self.grupo_nombre = None, ""
+                log.info("Telegram: grupo desenlazado")
+            return
+        self.grupo, self.grupo_nombre = chat.get("id"), str(chat.get("title") or "el grupo")[:80]
+        log.info("Telegram: grupo enlazado")
+        self.enviar("✅ <b>Sentry está en el grupo.</b>\nLlamadme por mi nombre («Sentry, …») o responded a un "
+                    "mensaje mío. Puedo preparar operaciones, pero solo el dueño las confirma.", destino=self.grupo)
+
+    def escribiendo(self, destino=None) -> None:
         """El «escribiendo…» de Telegram (dura ~5 s). Directo, sin la cola: si falla, da igual."""
-        if not self.configurado:
+        if not self.configurado or (destino is not None and destino != self.grupo):
             return
         try:
-            self._api(self.token, "sendChatAction", {"chat_id": self.chat, "action": "typing"})
+            self._api(self.token, "sendChatAction", {"chat_id": self.chat if destino is None else destino,
+                                                     "action": "typing"})
         except Exception:
             pass
 
     def contestar_boton(self, ids, texto: str = "") -> None:
         """Quita los botones del mensaje pulsado y apaga el reloj de espera del botón."""
-        id_mensaje, id_pulsacion = ids
+        id_mensaje, id_pulsacion = ids[0], ids[1]
+        chat = ids[2] if len(ids) > 2 else self.chat
         for metodo, datos in (("answerCallbackQuery", {"callback_query_id": id_pulsacion, "text": texto[:190]}),
-                              ("editMessageReplyMarkup", {"chat_id": self.chat, "message_id": id_mensaje,
+                              ("editMessageReplyMarkup", {"chat_id": chat, "message_id": id_mensaje,
                                                           "reply_markup": {"inline_keyboard": []}})):
             try:
                 self._api(self.token, metodo, datos)
@@ -355,8 +414,8 @@ class Telegram:
             self._uno(*self._cola.get())
             time.sleep(1.1)   # Telegram admite del orden de un mensaje por segundo a un mismo chat
 
-    def _uno(self, texto: str, silencio: bool, botones: Optional[list] = None, pausa: float = 5) -> None:
-        datos = {"chat_id": self.chat, "text": texto, "parse_mode": "HTML",
+    def _uno(self, texto: str, silencio: bool, botones: Optional[list] = None, destino=None, pausa: float = 5) -> None:
+        datos = {"chat_id": self.chat if destino is None else destino, "text": texto, "parse_mode": "HTML",
                  "disable_web_page_preview": True, "disable_notification": silencio}
         if botones:
             datos["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d[:64]} for t, d in fila]

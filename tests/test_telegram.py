@@ -152,8 +152,8 @@ def test_escucha_solo_al_duenio_y_no_relee(tmp_path):
                                              "message": {"message_id": 41, "chat": {"id": 77}}}},
         {"update_id": 15, "message": {"chat": {"id": 77}, "date": ahora, "voice": {"file_id": "v"}}},        # voz
         {"update_id": 16, "message": {"chat": {"id": 77}, "date": ahora, "photo": [{}], "caption": "¿qué es esto?"}}]
-    assert t.leer() == [("texto", "Sentry, ¿cómo va?", None), ("boton", "ag:a:5", (40, "cb1")),
-                        ("otro", "", None), ("texto", "¿qué es esto?", None)]
+    assert [(x[0], x[1]) for x in t.leer()] == [("texto", "Sentry, ¿cómo va?"), ("boton", "ag:a:5"),
+                                                 ("otro", ""), ("texto", "¿qué es esto?")]
     assert t.offset == 17
     assert tg.Telegram(t.ruta, api=api, hilo=False).offset == 17          # tras un reinicio no relee
     pedido = [d for m, d in api.llamadas if m == "getUpdates"][-1]
@@ -168,3 +168,43 @@ def test_botones_en_el_mensaje(tmp_path):
     assert d["reply_markup"]["inline_keyboard"][0][0] == {"text": "✅ Abrir", "callback_data": "ag:a:5"}
     t.contestar_boton((40, "cb1"), "Abierta")
     assert [m for m, _ in api.llamadas][-2:] == ["answerCallbackQuery", "editMessageReplyMarkup"]
+
+
+def test_grupo_enlazado_por_el_duenio_como_un_miembro_mas(tmp_path):
+    import time as _t
+    t, api = conectado(tmp_path)
+    ahora = _t.time()
+    G, OTRO = -500, -600
+    def m(chat, de, texto, **kw):
+        return {"message": {"chat": {"id": chat, "type": "supergroup", "title": "Amigos"}, "date": ahora,
+                            "from": {"id": de, "first_name": {77: "Dueño", 5: "Ana"}.get(de, "X")}, "text": texto, **kw}}
+    # Antes de enlazar, el grupo no existe para el bot; /enlazar de otro no vale.
+    api.mensajes[:] = [{"update_id": 1, **m(G, 5, "Sentry, hola")}, {"update_id": 2, **m(G, 5, "/enlazar")}]
+    assert t.leer() == [] and t.grupo is None
+    api.mensajes[:] = [{"update_id": 3, **m(G, 77, "/enlazar@mi_bot")}]
+    assert t.leer() == [] and t.grupo == G and t.grupo_nombre == "Amigos"
+    t.vaciar()
+    assert [d["chat_id"] for mt, d in api.llamadas if mt == "sendMessage"] == [G]
+    assert tg.Telegram(t.ruta, api=api, hilo=False).grupo == G             # sobrevive a un reinicio
+    api.mensajes[:] = [
+        {"update_id": 4, **m(G, 5, "¿quedamos mañana?")},
+        {"update_id": 5, **m(G, 5, "y tú qué opinas, @mi_bot?")},
+        {"update_id": 6, **m(G, 5, "vale", reply_to_message={"from": {"id": 123456789, "is_bot": True}})},
+        {"update_id": 7, **m(G, 77, "Sentry, ¿cómo va Jorge?")},
+        {"update_id": 8, **m(OTRO, 77, "Sentry, ¿y aquí?")},                     # otro grupo: no
+        {"update_id": 9, "callback_query": {"id": "cb1", "data": "ag:a:5", "from": {"id": 5},
+                                            "message": {"message_id": 40, "chat": {"id": G}}}},
+        {"update_id": 10, "callback_query": {"id": "cb2", "data": "ag:a:6", "from": {"id": 77},
+                                             "message": {"message_id": 41, "chat": {"id": G}}}}]
+    api.llamadas.clear()
+    r = t.leer()
+    assert [(x[1], x[2]["de"], x[2]["dueño"], x[2]["a_mi"]) for x in r[:4]] == [
+        ("¿quedamos mañana?", "Ana", False, False), ("y tú qué opinas, Sentry?", "Ana", False, True),
+        ("vale", "Ana", False, True), ("Sentry, ¿cómo va Jorge?", "Dueño", True, False)]
+    assert r[4] == ("boton", "ag:a:6", (41, "cb2", G)) and len(r) == 5
+    assert any(mt == "answerCallbackQuery" and d["callback_query_id"] == "cb1" for mt, d in api.llamadas)
+    # Mensajes al grupo, solo al enlazado.
+    assert t.enviar("hola", destino=G) and not t.enviar("hola", destino=OTRO)
+    api.mensajes[:] = [{"update_id": 11, **m(G, 77, "/desenlazar")}]
+    t.leer()
+    assert t.grupo is None

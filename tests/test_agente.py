@@ -448,10 +448,11 @@ def test_los_informes_del_agente_se_pueden_callar(ab):
 
 class TelegramFalso:
     def __init__(self):
-        self.enviados, self.contestados = [], []
+        self.enviados, self.contestados, self.destinos = [], [], []
 
-    def enviar(self, texto, botones=None, **kw):
+    def enviar(self, texto, botones=None, destino=None, **kw):
         self.enviados.append((texto, botones))
+        self.destinos.append(destino)
         return True
 
     def contestar_boton(self, ids, texto=""):
@@ -484,7 +485,7 @@ def test_se_abre_por_su_nombre_y_luego_sigue_sin_el(charla, monkeypatch):
     a.recibir("texto", "Sentry, dame un resumen")
     a.recibir("texto", "¿y BTC?")                       # ya en charla: sin nombre
     a.recibir("texto", "/sentry ¿y ETH?")
-    assert [a._chat_cola.get_nowait() for _ in range(3)] == ["dame un resumen", "¿y BTC?", "¿y ETH?"]
+    assert [a._chat_cola.get_nowait()[0] for _ in range(3)] == ["dame un resumen", "¿y BTC?", "¿y ETH?"]
     a.recibir("otro", "")
     assert "solo leo texto" in ab.telegram.enviados[-1][0]
     # Media hora sin hablar: vuelve a hacer falta el nombre.
@@ -494,14 +495,45 @@ def test_se_abre_por_su_nombre_y_luego_sigue_sin_el(charla, monkeypatch):
     a.recibir("texto", "sentry")
     assert ab.telegram.enviados[-1][0] == "Dime."
     a.recibir("texto", "¿cómo va Jorge?")               # «Dime.» también abre la charla
-    assert a._chat_cola.get_nowait() == "¿cómo va Jorge?"
+    assert a._chat_cola.get_nowait()[0] == "¿cómo va Jorge?"
+
+
+def test_en_el_grupo_es_un_miembro_mas(charla):
+    ab, falso = charla
+    a = ab.agente
+    G = -500
+    def g(texto, de="Ana", duenio=False, a_mi=False):
+        a.recibir("texto", texto, {"chat": G, "grupo": True, "de": de, "dueño": duenio, "a_mi": a_mi})
+    g("¿quedamos mañana?")
+    g("a las 8", de="Luis")
+    assert a._chat_cola.empty()                         # los oye y calla
+    g("¿qué opinas tú, Sentry?")
+    texto, destino, quien, contexto = a._chat_cola.get_nowait()
+    assert (texto, destino, quien) == ("¿qué opinas tú, Sentry?", G, "Ana")
+    assert contexto == ["Ana: ¿quedamos mañana?", "Luis: a las 8"] and not a._oido
+    g("vale", a_mi=True)                                # respuesta a un mensaje suyo
+    g("Sentry, abre un largo en BTC", de="Jorge", duenio=True)
+    assert [x[2] for x in (a._chat_cola.get_nowait(), a._chat_cola.get_nowait())] == ["Ana", "Jorge (el dueño)"]
+    # El grupo no abre la charla privada.
+    a.recibir("texto", "¿y tú?")
+    assert a._chat_cola.empty()
+    # Contesta en el grupo, con lo oído delante; y el privado va en otra sesión.
+    falso.guion[:] = [msg("Mañana a las 8 me parece bien.", "e1"), ev("session.status_idle", id="e2", stop_reason=NS(type="end_turn"))]
+    a.atender("¿qué opinas?", G, "Ana", ["Luis: a las 8"])
+    primero = [e for e in falso.enviados if e["type"] == "user.message"][-1]["content"][0]["text"]
+    assert "GRUPO" in primero and "- Luis: a las 8" in primero and primero.endswith("Ana te dice: ¿qué opinas?")
+    assert ab.telegram.enviados[-1][0] == "Mañana a las 8 me parece bien." and ab.telegram.destinos[-1] == G
+    assert a._chat["destino"] == G and a.charla[-1]["donde"] == "grupo"
+    falso.guion[:] = [msg("Hola.", "e3"), ev("session.status_idle", id="e4", stop_reason=NS(type="end_turn"))]
+    a.atender("hola")
+    assert a._chat["destino"] is None and falso.archivadas and ab.telegram.destinos[-1] is None
 
 
 def test_escribiendo_mientras_piensa(charla):
     ab, falso = charla
     a = ab.agente
     veces = []
-    ab.telegram.escribiendo = lambda: veces.append(1)
+    ab.telegram.escribiendo = lambda **k: veces.append(1)
     falso.guion[:] = [msg("Hola.", "e1"), ev("session.status_idle", id="e2", stop_reason=NS(type="end_turn"))]
     a.atender("hola")
     assert veces and ab.telegram.enviados[-1][0] == "Hola."

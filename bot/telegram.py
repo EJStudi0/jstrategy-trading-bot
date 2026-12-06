@@ -1,7 +1,7 @@
 """Avisos del bot al Telegram del dueño, y la charla con Sentry (el agente).
 
-Desde el 2026-12-06 (decisión del dueño) también ESCUCHA, pero solo el chat enlazado: los mensajes que
-empiezan por «Sentry» van al agente, y los botones de sus propuestas (Aplicar / Descartar) llegan aquí. Nada
+Desde el 2026-12-06 (decisión del dueño) también ESCUCHA, pero solo el chat enlazado: todo lo que escribe
+el dueño va al agente (la charla es libre, desde el 2026-12-06 por la tarde), y los botones de sus propuestas (Aplicar / Descartar) llegan aquí. Nada
 se ejecuta por un mensaje de texto: una operación se abre solo al pulsar su botón. Los mensajes de cualquier
 otro chat se ignoran, y los que llegan con más de 10 minutos de retraso (el bot estuvo parado), también.
 
@@ -278,7 +278,8 @@ class Telegram:
     # ── escuchar (solo el chat enlazado) ──
 
     def leer(self, espera: int = 0) -> list:
-        """Lo nuevo del chat enlazado: [("texto", str, None) | ("boton", dato, (id_mensaje, id_pulsacion))].
+        """Lo nuevo del chat enlazado: [("texto", str, None) | ("otro", "", None) (voz, foto…) |
+        ("boton", dato, (id_mensaje, id_pulsacion))].
         Confirma lo leído a Telegram (offset) y lo guarda, para no releerlo tras un reinicio."""
         if not self.configurado:
             return []
@@ -292,8 +293,10 @@ class Telegram:
             if m:
                 if (m.get("chat") or {}).get("id") != self.chat or ahora - float(m.get("date") or 0) > 600:
                     continue
-                if m.get("text"):
-                    out.append(("texto", str(m["text"])[:2000], None))
+                if m.get("text") or m.get("caption"):
+                    out.append(("texto", str(m.get("text") or m["caption"])[:2000], None))
+                else:                                  # voz, foto sin texto, pegatina…
+                    out.append(("otro", "", None))
             elif cb:
                 msg = cb.get("message") or {}
                 if (msg.get("chat") or {}).get("id") != self.chat or (cb.get("from") or {}).get("id") != self.chat:
@@ -302,6 +305,15 @@ class Telegram:
         if r.get("result"):
             self.guardar()
         return out
+
+    def escribiendo(self) -> None:
+        """El «escribiendo…» de Telegram (dura ~5 s). Directo, sin la cola: si falla, da igual."""
+        if not self.configurado:
+            return
+        try:
+            self._api(self.token, "sendChatAction", {"chat_id": self.chat, "action": "typing"})
+        except Exception:
+            pass
 
     def contestar_boton(self, ids, texto: str = "") -> None:
         """Quita los botones del mensaje pulsado y apaga el reloj de espera del botón."""

@@ -59,11 +59,11 @@ MAX_MINUTOS = 20                # tiempo máximo de una sesión; luego se interr
 
 MAX_PROPUESTAS = 5              # por sesión (en la charla, 10)
 CHAT_VIVA_MIN = 30              # la charla sigue en la misma sesión mientras no pase esto sin mensajes
-CHAT_AL_DIA = 40                # mensajes a Sentry al día
+CHAT_AL_DIA = 100               # mensajes a Sentry al día (el tope de verdad es el gasto del mes)
 CHAT_TURNO_MIN = 6              # lo que puede tardar en contestar un mensaje
 MAX_RIESGO_PCT = 2.0            # operación pedida en la charla: lo que se pierde si salta el stop, % de la cuenta manual
 CADUCA_CHAT_H = 0.25            # una orden de la charla se confirma en 15 min o caduca
-_LLAMADA = re.compile(r"^\s*/?sentry\b[\s,.:;!-]*(.*)$", re.I | re.S)
+_LLAMADA = re.compile(r"^\s*/?sentry\b[\s,.:;!-]*(.*)$", re.I | re.S)   # «Sentry, ...»: el nombre sobra, se quita
 MAX_PRUEBAS_SESION = 4          # variantes que puede medir en el laboratorio por sesión (diseño)
 MAX_PRUEBAS_MES = 40
 MIN_LECCIONES = 30              # propuestas puntuadas antes de poder reescribir lecciones
@@ -109,9 +109,12 @@ Tu trabajo:
    fácil es que una gane por suerte: mide pocas, con una hipótesis detrás, no barras parámetros a ciegas. Los
    datos desde 2024 son la prueba: no los ves; el dueño la gasta una sola vez por variante si la de diseño mejora.
 
-6. Charlar con el dueño por Telegram cuando te escribe («Sentry, ...»): contesta corto y en llano, apto para el
-   teléfono (sin tablas). Si te pide abrir una operación, prepárala con proponer (tipo operacion, riesgo_pct y
-   stop): le llega un botón para confirmarla, así que no digas que está abierta. Para cerrar una suya, tipo cierre.
+6. Charlar con el dueño por Telegram: todo lo que escribe en ese chat te llega a ti. Es una conversación normal y
+   puede ser de CUALQUIER tema, no solo del bot o del mercado (dudas, explicaciones, ideas, lo que sea): contesta
+   con naturalidad, como un buen asistente, sin llevarlo al trading si él no va por ahí. En llano y apto para el
+   teléfono (sin tablas). La búsqueda web vale para cualquier tema; abrir páginas enteras, solo en las de la lista.
+   Si te pide abrir una operación, prepárala con proponer (tipo operacion, riesgo_pct y stop): le llega un botón
+   para confirmarla, así que no digas que está abierta. Para cerrar una suya, tipo cierre.
 
 Reglas que no se discuten:
 - Nunca dinero real. Nunca prometas ganancias.
@@ -222,13 +225,14 @@ def _resumen_lab(r: Optional[dict]) -> Optional[dict]:
 
 
 def herramientas_agente() -> list:
-    """Herramientas del agente: solo la web (en las webs de la lista) y las nuestras. Nada del contenedor."""
-    web = {"permission_policy": {"type": "always_allow"}, "enabled": True, "allowed_domains": SITIOS}
+    """Herramientas del agente: buscar en la web, abrir solo las webs de la lista, y las nuestras. Nada del contenedor."""
+    web = {"permission_policy": {"type": "always_allow"}, "enabled": True}
     return [{
         "type": "agent_toolset_20260401",
         "default_config": {"enabled": False, "permission_policy": {"type": "always_ask"}},
         "configs": [{"name": n, "enabled": False} for n in ("bash", "read", "write", "edit", "glob", "grep")]
-        + [{"name": "web_search", **web}, {"name": "web_fetch", **web, "max_content_tokens": 20000}],
+        + [{"name": "web_search", **web},                       # buscar: de cualquier tema (la charla es libre)
+           {"name": "web_fetch", **web, "allowed_domains": SITIOS, "max_content_tokens": 20000}],
     }] + [{"type": "custom", **h} for h in HERRAMIENTAS]
 
 
@@ -787,14 +791,19 @@ class Agente:
         return None
 
     def recibir(self, tipo: str, dato: str, ids=None) -> None:
-        """Lo que llega del chat del dueño (ya filtrado por Telegram). Solo atiende lo que empieza por «Sentry»."""
+        """Lo que llega del chat del dueño (ya filtrado por Telegram). Todo es para Sentry; «Sentry, » delante sobra."""
         if tipo == "boton":
             self._boton(dato, ids)
             return
-        m = _LLAMADA.match(dato or "")
-        if not m:
+        if tipo == "otro":
+            self._decir("Por ahora solo leo texto: escríbemelo.")
             return
-        texto = m.group(1).strip()
+        texto = (dato or "").strip()
+        if texto.lower().startswith("/start"):        # el del enlace de Telegram, no es para charlar
+            return
+        m = _LLAMADA.match(texto)
+        if m:
+            texto = m.group(1).strip()
         motivo = self._puede_charlar()
         if motivo:
             self._decir(html.escape(motivo))
@@ -865,7 +874,12 @@ class Agente:
             self._sesion = self._chat["sesion"]
             antes = len(self._sesion.get("propuestas", []))
             self._sesion["textos"], self._sesion["parada"] = [], None
-            self._conversar(c, self._chat["id"], entrada, CHAT_TURNO_MIN, self._chat["vistos"])
+            listo = threading.Event()
+            threading.Thread(target=self._escribiendo, args=(listo,), name="agente-escribiendo", daemon=True).start()
+            try:
+                self._conversar(c, self._chat["id"], entrada, CHAT_TURNO_MIN, self._chat["vistos"])
+            finally:
+                listo.set()
             respuesta = "\n\n".join(self._sesion.get("textos") or []) or "No me salió respuesta. Prueba otra vez."
             with self.lock:
                 self.charla += [{"utc": _utc(), "de": "dueño", "texto": texto[:1000]},
@@ -882,6 +896,13 @@ class Agente:
             log.exception("La charla con el agente falló")
             self._decir(f"Se me cortó la conexión con Claude ({type(e).__name__}). Prueba otra vez en un rato.")
             self._cerrar_charla()
+
+    def _escribiendo(self, listo: threading.Event) -> None:
+        """«Escribiendo…» en Telegram mientras piensa (cada aviso dura unos 5 s)."""
+        t = getattr(self.bot, "telegram", None)
+        while t is not None and hasattr(t, "escribiendo") and not listo.is_set():
+            t.escribiendo()
+            listo.wait(4.5)
 
     def _cerrar_charla(self) -> None:
         ch = self._chat
@@ -939,9 +960,11 @@ class Agente:
                            "regla nueva que no sea un parámetro, déjala como idea. Termina con publicar_informe: "
                            "qué aprendiste esta semana, en pocas líneas.")
         if tipo == "chat":
-            previa = "\n".join(f"- {x['de']}: {x['texto'][:300]}" for x in self.charla[-8:])
-            return base + ("Charla por Telegram: el dueño te escribe desde el teléfono. Contesta corto y en llano, sin "
-                           "tablas (listas cortas, como mucho). Usa las herramientas para mirar lo que haga falta. Si pide "
+            previa = "\n".join(f"- {x['de']}: {x['texto'][:400]}" for x in self.charla[-12:])
+            return base + ("Charla por Telegram: el dueño te escribe desde el teléfono. Es una conversación normal y "
+                           "puede ser de cualquier tema: contesta a lo que pregunta, con naturalidad, sin llevarlo al "
+                           "trading si él no va por ahí. En llano y sin tablas (listas cortas, como mucho); largo solo si "
+                           "lo pide. Usa las herramientas para mirar lo que haga falta. Si pide "
                            "una operación, prepárala con proponer: tipo operacion, riesgo_pct (si no lo dice, pregúntale) y "
                            "stop (si no lo da, propón uno razonado y explícalo); entra a mercado: si quiere esperar a un "
                            "precio, ofrécele un aviso (vigilar). Le llegará un botón para confirmarla: no digas que está "

@@ -143,12 +143,13 @@ def test_herramientas_de_lectura_no_fallan(ab):
     assert "error" in json.loads(a.ejecutar("no_existe", {}))
 
 
-def test_solo_web_de_la_lista_y_nada_del_contenedor():
+def test_abre_solo_webs_de_la_lista_y_nada_del_contenedor():
     t = ag.herramientas_agente()[0]
     conf = {c["name"]: c for c in t["configs"]}
     assert t["default_config"]["enabled"] is False
     assert all(not conf[n]["enabled"] for n in ("bash", "read", "write", "edit", "glob", "grep"))
-    assert conf["web_search"]["allowed_domains"] == ag.SITIOS and len(ag.SITIOS) <= 64
+    assert conf["web_fetch"]["allowed_domains"] == ag.SITIOS and len(ag.SITIOS) <= 64
+    assert "allowed_domains" not in conf["web_search"]          # buscar sí, de cualquier tema (charla libre)
     assert ag.entorno_config()["networking"]["type"] == "limited"
 
 
@@ -473,17 +474,30 @@ def charla(ab, monkeypatch):
     return ab, falso
 
 
-def test_solo_atiende_lo_que_empieza_por_sentry(charla):
+def test_atiende_todo_sin_hace_falta_llamarlo(charla):
     ab, falso = charla
     a = ab.agente
     a.recibir("texto", "hola, ¿qué tal?")
-    a.recibir("texto", "sentryx hola")
-    assert a._chat_cola.empty() and not ab.telegram.enviados
     a.recibir("texto", "Sentry, dame un resumen")
     a.recibir("texto", "/sentry ¿y BTC?")
-    assert [a._chat_cola.get_nowait(), a._chat_cola.get_nowait()] == ["dame un resumen", "¿y BTC?"]
+    a.recibir("texto", "sentryx hola")
+    a.recibir("texto", "/start abc123")                 # el del enlace: no es para charlar
+    assert [a._chat_cola.get_nowait() for _ in range(4)] == ["hola, ¿qué tal?", "dame un resumen", "¿y BTC?", "sentryx hola"]
+    assert a._chat_cola.empty()
     a.recibir("texto", "sentry")
     assert ab.telegram.enviados[-1][0] == "Dime."
+    a.recibir("otro", "")
+    assert "solo leo texto" in ab.telegram.enviados[-1][0] and a._chat_cola.empty()
+
+
+def test_escribiendo_mientras_piensa(charla):
+    ab, falso = charla
+    a = ab.agente
+    veces = []
+    ab.telegram.escribiendo = lambda: veces.append(1)
+    falso.guion[:] = [msg("Hola.", "e1"), ev("session.status_idle", id="e2", stop_reason=NS(type="end_turn"))]
+    a.atender("hola")
+    assert veces and ab.telegram.enviados[-1][0] == "Hola."
 
 
 def test_charla_de_dos_mensajes_en_la_misma_sesion_y_orden_con_boton(charla):

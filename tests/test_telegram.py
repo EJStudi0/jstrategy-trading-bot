@@ -149,10 +149,13 @@ def test_escucha_solo_al_duenio_y_no_relee(tmp_path):
         {"update_id": 13, "callback_query": {"id": "cb1", "data": "ag:a:5", "from": {"id": 77},
                                              "message": {"message_id": 40, "chat": {"id": 77}}}},
         {"update_id": 14, "callback_query": {"id": "cb2", "data": "ag:a:6", "from": {"id": 999},
-                                             "message": {"message_id": 41, "chat": {"id": 77}}}}]
-    assert t.leer() == [("texto", "Sentry, ¿cómo va?", None), ("boton", "ag:a:5", (40, "cb1"))]
-    assert t.offset == 15
-    assert tg.Telegram(t.ruta, api=api, hilo=False).offset == 15          # tras un reinicio no relee
+                                             "message": {"message_id": 41, "chat": {"id": 77}}}},
+        {"update_id": 15, "message": {"chat": {"id": 77}, "date": ahora, "voice": {"file_id": "v"}}},        # voz
+        {"update_id": 16, "message": {"chat": {"id": 77}, "date": ahora, "photo": [{}], "caption": "¿qué es esto?"}}]
+    assert t.leer() == [("texto", "Sentry, ¿cómo va?", None), ("boton", "ag:a:5", (40, "cb1")),
+                        ("otro", "", None), ("texto", "¿qué es esto?", None)]
+    assert t.offset == 17
+    assert tg.Telegram(t.ruta, api=api, hilo=False).offset == 17          # tras un reinicio no relee
     pedido = [d for m, d in api.llamadas if m == "getUpdates"][-1]
     assert pedido["offset"] == 0 and "callback_query" in pedido["allowed_updates"]
 

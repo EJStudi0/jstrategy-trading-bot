@@ -7,7 +7,7 @@ const CLAVE = "bot_jorge_pref_v2";
 export interface Prefs {
   vista: "resumen" | "ganancias" | "mercado" | "centinela" | "asistente" | "mando";
   /** La sub-pestaña del asistente que se miró la última vez. */
-  sub: "avisos" | "operar" | "monedas" | "ajustes";
+  sub: "avisos" | "operar" | "monedas" | "agente" | "ajustes";
   tema: "auto" | "oscuro" | "claro";
   horas: 24 | 168 | 720 | 0;
   vsBtc: boolean;
@@ -23,7 +23,7 @@ const BASE: Prefs = { vista: "resumen", sub: "avisos", tema: "auto", horas: 168,
 
 const VALIDOS: { [K in keyof Prefs]?: readonly Prefs[K][] } = {
   vista: ["resumen", "ganancias", "mercado", "centinela", "asistente", "mando"],
-  sub: ["avisos", "operar", "monedas", "ajustes"],
+  sub: ["avisos", "operar", "monedas", "agente", "ajustes"],
   tema: ["auto", "oscuro", "claro"],
   horas: [24, 168, 720, 0],
   dias: [14, 30, 90, 0],

@@ -296,6 +296,36 @@ def construir_app(bot, token: str, dir_centinela: Optional[str] = None):
         except (ValueError, TypeError) as e:
             raise HTTPException(status_code=400, detail=str(e))
 
+    # ── Agente: el analista (Claude). Propone; el dueño aplica.
+    @app.get("/api/agente", dependencies=[Depends(exigir_token)])
+    def agente():
+        if bot.agente is None:
+            raise HTTPException(status_code=404, detail="El agente no está disponible en este arranque")
+        return JSONResponse(bot.agente.instantanea(), headers=sin_cache)
+
+    @app.post("/api/agente/{accion}", dependencies=[Depends(exigir_token)])
+    async def agente_accion(accion: str, request: Request):
+        d = await cuerpo_json(request)
+        a = bot.agente
+        if a is None:
+            raise HTTPException(status_code=404, detail="El agente no está disponible en este arranque")
+        try:
+            if accion == "aplicar":
+                r = a.aplicar(int(d.get("id")))
+            elif accion == "descartar":
+                r = a.descartar(int(d.get("id")))
+            elif accion == "activo":
+                if not isinstance(d.get("activo"), bool):
+                    raise ValueError("activo es sí o no")
+                r = a.poner_activo(d["activo"])
+            elif accion == "analizar":
+                r = a.pedir_analisis()
+            else:
+                raise HTTPException(status_code=404, detail="Acción desconocida")
+            return JSONResponse(r, headers=sin_cache)
+        except (ValueError, TypeError) as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     # ── Centinela: el segundo bot. Corre en su proceso; aquí se lee su estado y se enciende o apaga.
     @app.get("/api/centinela", dependencies=[Depends(exigir_token)])
     def centinela():

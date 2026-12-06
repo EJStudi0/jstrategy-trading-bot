@@ -10,6 +10,14 @@ Al dueño se le habla en español, corto, sin nombres de ficheros ni de funcione
 - `bot/` — el bot. `estrategia.py` (decide, función pura de velas cerradas), `cartera.py`
   (contabilidad simulada), `ejecutor.py` (bucle), `datos.py` (velas), `resumen.py` (ganancia por
   día y mes para el panel), `panel.py` (sirve la API y la página).
+- `bot/agente.py` — **el analista (Claude)**, añadido el 2026-12-06 por decisión del dueño: Managed Agents
+  de Anthropic (Opus), una sesión al día (13:00 UTC), otra si BTC se mueve un 5 % en 4 h, «Analizar ahora»
+  desde el panel (3/día) y un repaso los domingos. Lee el bot con herramientas propias (las ejecuta este
+  proceso) y la web solo en `SITIOS`; el contenedor va sin herramientas. **Propone, no opera**: vetos,
+  operaciones en la cuenta manual, precios a vigilar e ideas de regla; el dueño aplica con un botón. Las
+  ideas de regla pasan diseño/prueba como todo. Topes en código: presupuesto por sesión y 15 $/mes, 10 %
+  de la cuenta manual, stop obligatorio, vetos ≤ 72 h. Clave en `.env.claude` (`bot/claude.py`, se pone
+  desde Asistente → Ajustes); ids y estado en `estado_agente.json` (fuera de git).
 - `panel/` — la página: React + TypeScript + Tailwind + Lightweight Charts. `npm run build` (con
   `nice -n 19`) la compila a `bot/panel_estatico/`, que SÍ va a git; tras tocar `panel/` hay que
   compilar o falla la prueba de la huella. Política de contenido estricta: nada de scripts ni

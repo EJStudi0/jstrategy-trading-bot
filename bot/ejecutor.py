@@ -24,6 +24,7 @@ import numpy as np
 from bot import asistente as asis
 from bot import cartera as cart
 from bot import config, datos, estrategia, indicadores, resumen
+from bot import agente as ag
 from bot import claude as cl
 from bot import telegram as tg
 
@@ -80,6 +81,7 @@ class Bot:
         self.asistente = asis.Asistente(self.feed, self.p.simbolos, carpeta)
         self.telegram: Optional[tg.Telegram] = None   # lo pone `correr`; en pruebas, apagado
         self.claude: Optional[cl.ClaveClaude] = None   # clave del agente; la pone `correr`
+        self.agente: Optional[ag.Agente] = None        # el analista (Claude); lo pone `correr`
         self.asistente.notificar = self._alerta_fuera
 
     # ── datos ─────────────────────────────────────────────────────────────────
@@ -330,6 +332,17 @@ class Bot:
             self._resumen_diario()
             self.ultimo_ciclo = time.time()
             self.guardar()
+        self._agente_ciclo()
+
+    def _agente_ciclo(self) -> None:
+        """Puntúa las propuestas del agente y, si toca, lo pone a trabajar en su hilo. Nunca para al bot."""
+        if self.agente is None:
+            return
+        try:
+            self.agente.seguir(dict(self.precios))
+            self.agente.vigilar()
+        except Exception:
+            log.exception("Error en el agente")
 
     def _asistente_red(self) -> list:
         """Lo que el asistente pide a la red, fuera del candado. Si falla, el bot sigue."""
@@ -700,6 +713,7 @@ def correr(intervalo_segundos: int = 60) -> None:
              len(bot.p.simbolos), bot.p.intervalo, bot.mando)
     bot.telegram = tg.Telegram()
     bot.claude = cl.ClaveClaude()
+    bot.agente = ag.Agente(bot)
     bot._fuera(f"▶️ <b>Bot Jorge en marcha</b> (simulación)\nMando: {bot.mando} · {len(bot.p.simbolos)} monedas", silencio=True)
     try:
         from bot import panel

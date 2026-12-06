@@ -371,3 +371,65 @@ export interface OrdenManual {
   nota?: string;
   alerta?: number | null;
 }
+
+/** Una propuesta del agente. Ninguna se aplica sola: el dueño pulsa «Aplicar». */
+export interface PropuestaAgente {
+  id: number;
+  utc: string;
+  tipo: "veto" | "operacion" | "vigilar" | "idea";
+  estado: "nueva" | "aplicada" | "descartada";
+  aplicable: boolean;
+  razon: string;
+  fuentes: string[];
+  confianza: "baja" | "media" | "alta";
+  simbolo?: string;
+  sesgo?: number;
+  horizonte_h?: number;
+  precio_inicio?: number;
+  modo?: ModoVeto;
+  horas?: number;
+  lado?: 1 | -1;
+  usdt?: number;
+  stop?: number;
+  objetivo?: number | null;
+  precio?: number;
+  nota?: string;
+  titulo?: string;
+  hipotesis?: string;
+  como_medirla?: string;
+  a_24h: number | null;
+  a_7d: number | null;
+}
+
+export interface InformeAgente {
+  utc: string;
+  tipo: string;
+  titular: string;
+  texto: string;
+  propuestas: number[];
+}
+
+interface MarcaAgente {
+  n: number;
+  a_favor_pct: number | null;
+  media_pct: number | null;
+}
+
+export interface Agente {
+  activo: boolean;
+  /** Hay clave de Claude guardada. */
+  conectado: boolean;
+  /** Tipo de la sesión en curso (o pedida), si hay. */
+  en_marcha: string | null;
+  propuestas: PropuestaAgente[];
+  informes: InformeAgente[];
+  cuaderno: { lecciones: string; hipotesis: string; lecciones_utc: string | null };
+  marcador: { a_24h: MarcaAgente; a_7d: MarcaAgente; propuestas: number; aplicadas: number };
+  gasto_mes: number;
+  tope_mes: number;
+  ultimo_error: string | null;
+  hora_diario_utc: number;
+  manuales_hoy: number;
+  manuales_max: number;
+  sitios: string[];
+}

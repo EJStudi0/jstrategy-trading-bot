@@ -3,7 +3,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import { ZONA } from "../lib/tiempo";
-import type { Asistente, Centinela, Estado, Ganancias, Grafica, Mando, Mercado, ModoVeto, Operacion, OrdenManual, PrefsAsistente, PrefsTelegram, PuntoCurva } from "../tipos";
+import type { Agente, Asistente, Centinela, Estado, Ganancias, Grafica, Mando, Mercado, ModoVeto, Operacion, OrdenManual, PrefsAsistente, PrefsTelegram, PuntoCurva } from "../tipos";
 
 const S = 1000;
 
@@ -116,6 +116,19 @@ export const usePrefsAsistente = () => useAccionAsistente<Partial<Omit<PrefsAsis
 /** Conectar Telegram: la clave del bot, enlazar el chat con el código, mandar una prueba o quitarlo. */
 export const useClaude = () => useAccionAsistente<{ paso: "clave"; clave: string } | { paso: "comprobar" | "quitar" }>("claude");
 export const useTelegram = () => useAccionAsistente<{ paso: "clave"; token: string } | { paso: "enlazar" | "quitar" | "prueba" }>("telegram");
+
+export const useAgente = (activo: boolean) =>
+  useQuery({ queryKey: ["agente"], queryFn: () => api<Agente>("/api/agente"), refetchInterval: 20 * S, enabled: activo });
+
+/** Aplicar o descartar una propuesta, encender o apagar el agente, o pedir un análisis ya. */
+function useAccionAgente<T>(accion: string) {
+  const refrescar = useRefrescarTodo();
+  return useMutation({ mutationFn: (cuerpo: T) => api<unknown>("/api/agente/" + accion, cuerpo), onSettled: refrescar });
+}
+export const useAplicarPropuesta = () => useAccionAgente<{ id: number }>("aplicar");
+export const useDescartarPropuesta = () => useAccionAgente<{ id: number }>("descartar");
+export const useAgenteActivo = () => useAccionAgente<{ activo: boolean }>("activo");
+export const usePedirAnalisis = () => useAccionAgente<Record<string, never>>("analizar");
 
 /** Marca los avisos como vistos; solo hace falta refrescar el asistente (el contador de la pestaña). */
 export function useMarcarVistas() {

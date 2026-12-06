@@ -12,6 +12,7 @@ import { valido } from "../lib/formato";
 import type { Prefs } from "../lib/prefs";
 import { useAhora } from "../marco/Marco";
 import type { Alerta, Asistente as TAsistente, Estado } from "../tipos";
+import { Agente } from "./asistente/Agente";
 import { Ajustes } from "./asistente/Ajustes";
 import { Avisos } from "./asistente/Avisos";
 import { BORRADOR_VACIO, BotonT, Opciones, Resultado, type Borrador } from "./asistente/comunes";
@@ -123,6 +124,7 @@ export function Asistente({ a, e, sub, alSub, alIr }: {
           { valor: "avisos", texto: "Avisos", contador: sub === "avisos" ? 0 : a.sin_ver },
           { valor: "operar", texto: "Operar", contador: m.posiciones.length },
           { valor: "monedas", texto: "Monedas", contador: Object.keys(a.vetos).length },
+          { valor: "agente", texto: "Agente" },
           { valor: "ajustes", texto: "Ajustes" },
         ]} />
       </div>
@@ -135,6 +137,7 @@ export function Asistente({ a, e, sub, alSub, alIr }: {
         {sub === "avisos" && <Avisos as={a} nuevos={nuevos} precioDe={precioDe} alOperar={operarDesdeAviso} />}
         {sub === "operar" && <Operar as={a} b={b} setB={setBorrador} precioDe={precioDe} />}
         {sub === "monedas" && <Monedas as={a} precioDe={precioDe} alOperar={(simbolo, lado) => operar({ simbolo, lado })} />}
+        {sub === "agente" && <Agente />}
         {sub === "ajustes" && <Ajustes as={a} />}
       </div>
     </div>

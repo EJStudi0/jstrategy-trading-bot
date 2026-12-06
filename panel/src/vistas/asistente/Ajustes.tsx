@@ -280,6 +280,7 @@ const AYUDA: [string, string][] = [
   ["Avísame si…", "pones un precio y te avisa una vez cuando la moneda llegue ahí."],
   ["Operar", "abres y cierras operaciones tuyas en una cuenta aparte, con dinero ficticio. El stop limita lo que pierdes."],
   ["Monedas", "le dices al bot que no toque una moneda, que la cubra o que salga de ella, y silencias las que no te interesan."],
+  ["Agente", "Claude lee el mercado y la estrategia de Jorge cada día y propone; tú decides con un botón."],
   ["Ajustes", "conectas Telegram y Claude, eliges qué patrones avisan, reinicias la cuenta manual y miras cómo les ha ido a los avisos."],
 ];
 

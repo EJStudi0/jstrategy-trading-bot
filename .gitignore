@@ -62,6 +62,7 @@ investigacion/salidas/
 estado_cartera.json
 estado_bot.json
 estado_asistente.json
+estado_agente.json
 diario_operaciones.csv
 patrimonio_historico.csv
 .estado_*.tmp

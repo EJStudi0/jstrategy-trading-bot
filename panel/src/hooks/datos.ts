@@ -114,6 +114,7 @@ export const useNivel = () => useAccionAsistente<{ simbolo: string; precio: numb
 /** Qué patrones y monedas no avisan. Las listas van completas. */
 export const usePrefsAsistente = () => useAccionAsistente<Partial<Omit<PrefsAsistente, "telegram">> & { telegram?: Partial<PrefsTelegram> }>("prefs");
 /** Conectar Telegram: la clave del bot, enlazar el chat con el código, mandar una prueba o quitarlo. */
+export const useClaude = () => useAccionAsistente<{ paso: "clave"; clave: string } | { paso: "comprobar" | "quitar" }>("claude");
 export const useTelegram = () => useAccionAsistente<{ paso: "clave"; token: string } | { paso: "enlazar" | "quitar" | "prueba" }>("telegram");
 
 /** Marca los avisos como vistos; solo hace falta refrescar el asistente (el contador de la pestaña). */

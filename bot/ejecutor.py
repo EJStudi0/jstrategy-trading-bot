@@ -24,6 +24,7 @@ import numpy as np
 from bot import asistente as asis
 from bot import cartera as cart
 from bot import config, datos, estrategia, indicadores, resumen
+from bot import claude as cl
 from bot import telegram as tg
 
 log = logging.getLogger("bot")
@@ -78,6 +79,7 @@ class Bot:
         self._confirmacion: Optional[tuple] = None
         self.asistente = asis.Asistente(self.feed, self.p.simbolos, carpeta)
         self.telegram: Optional[tg.Telegram] = None   # lo pone `correr`; en pruebas, apagado
+        self.claude: Optional[cl.ClaveClaude] = None   # clave del agente; la pone `correr`
         self.asistente.notificar = self._alerta_fuera
 
     # ── datos ─────────────────────────────────────────────────────────────────
@@ -697,6 +699,7 @@ def correr(intervalo_segundos: int = 60) -> None:
     log.info("Bot en SIMULACIÓN | %d monedas | velas de %s | mando: %s",
              len(bot.p.simbolos), bot.p.intervalo, bot.mando)
     bot.telegram = tg.Telegram()
+    bot.claude = cl.ClaveClaude()
     bot._fuera(f"▶️ <b>Bot Jorge en marcha</b> (simulación)\nMando: {bot.mando} · {len(bot.p.simbolos)} monedas", silencio=True)
     try:
         from bot import panel

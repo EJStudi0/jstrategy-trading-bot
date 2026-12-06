@@ -1,8 +1,8 @@
 // Sub-pestaña «Ajustes»: qué patrones avisan, la cuenta manual, el marcador y una ayuda corta.
-import { BellRing, CircleHelp, RotateCcw, Send, Trophy } from "lucide-react";
+import { BellRing, Bot, CircleHelp, RotateCcw, Send, Trophy } from "lucide-react";
 import { useState } from "react";
 import { Boton, Chip, Panel, Vacio, colorSigno, cx } from "../../componentes/ui";
-import { usePrefsAsistente, useReiniciarCuenta, useTelegram } from "../../hooks/datos";
+import { useClaude, usePrefsAsistente, useReiniciarCuenta, useTelegram } from "../../hooks/datos";
 import { leerNumero } from "../../lib/asistente";
 import { dinero, pct, signoDe, valido } from "../../lib/formato";
 import type { Asistente, PrefsTelegram, Previo } from "../../tipos";
@@ -136,6 +136,55 @@ function Telegram({ as }: { as: Asistente }) {
   );
 }
 
+function Claude({ as }: { as: Asistente }) {
+  const cl = useClaude();
+  const [clave, setClave] = useState("");
+  const e = as.claude ?? { configurada: false, saldo: null, comprobada: null };
+  const chip = !e.configurada ? <Chip>Sin clave</Chip> : e.saldo === false ? <Chip tono="aviso">Sin saldo</Chip> : <Chip tono="sube">Conectada</Chip>;
+
+  return (
+    <Panel titulo="Claude (agente)" icono={<Bot />} className="col-span-12 xl:col-span-6" acciones={chip}>
+      {!e.configurada && (
+        <div className="grid gap-3 text-[13px]">
+          <ol className="grid list-decimal gap-1.5 pl-5 leading-relaxed text-texto-2">
+            <li>En <span className="font-semibold text-texto">claude.ai → Settings → Billing</span>, en «API credits», enlaza una organización de la consola (los 100 $ al mes del plan Max).</li>
+            <li>En <span className="font-semibold text-texto">platform.claude.com → API Keys</span> pulsa «Create Key» y cópiala.</li>
+            <li>Pégala aquí.</li>
+          </ol>
+          <Campo rotulo="Clave de Claude">
+            <input className={cx(CASILLA, "num")} type="password" autoComplete="off" autoCapitalize="off" spellCheck={false} placeholder="sk-ant-…"
+              value={clave} onChange={(ev) => setClave(ev.target.value)} />
+          </Campo>
+          <div className="flex flex-wrap items-center gap-3">
+            <Boton variante="primario" className="h-10" disabled={cl.isPending || clave.trim().length < 20}
+              onClick={() => cl.mutate({ paso: "clave", clave: clave.trim() }, { onSuccess: () => setClave("") })}>
+              {cl.isPending ? "Comprobando…" : "Guardar clave"}
+            </Boton>
+            <Resultado m={cl} ok="Clave correcta" />
+          </div>
+          <p className="text-xs leading-relaxed text-texto-3">La clave se guarda solo en el servidor del bot y no vuelve a enseñarse. Al guardarla se hace una consulta mínima para ver que tiene saldo.</p>
+        </div>
+      )}
+      {e.configurada && (
+        <div className="grid gap-3 text-[13px]">
+          <p className="leading-relaxed text-texto-2">
+            {e.saldo === false
+              ? "La clave vale, pero la cuenta no tiene saldo. Reclama los créditos del plan en claude.ai → Settings → Billing y pulsa «Comprobar otra vez»."
+              : "Clave guardada y con saldo. El agente la usará cuando esté listo."}
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <Boton className="h-10" disabled={cl.isPending} onClick={() => cl.mutate({ paso: "comprobar" })}>
+              {cl.isPending ? "Comprobando…" : "Comprobar otra vez"}
+            </Boton>
+            <BotonDosToques disabled={cl.isPending} confirma="¿Seguro? Quitar" alConfirmar={() => cl.mutate({ paso: "quitar" })}>Quitar la clave</BotonDosToques>
+            <Resultado m={cl} ok="Hecho" />
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 function Cuenta({ as }: { as: Asistente }) {
   const reiniciar = useReiniciarCuenta();
   const m = as.manual;
@@ -231,7 +280,7 @@ const AYUDA: [string, string][] = [
   ["Avísame si…", "pones un precio y te avisa una vez cuando la moneda llegue ahí."],
   ["Operar", "abres y cierras operaciones tuyas en una cuenta aparte, con dinero ficticio. El stop limita lo que pierdes."],
   ["Monedas", "le dices al bot que no toque una moneda, que la cubra o que salga de ella, y silencias las que no te interesan."],
-  ["Ajustes", "conectas Telegram, eliges qué patrones avisan, reinicias la cuenta manual y miras cómo les ha ido a los avisos."],
+  ["Ajustes", "conectas Telegram y Claude, eliges qué patrones avisan, reinicias la cuenta manual y miras cómo les ha ido a los avisos."],
 ];
 
 function Ayuda() {
@@ -248,6 +297,7 @@ export function Ajustes({ as }: { as: Asistente }) {
   return (
     <div className="grid grid-cols-12 items-start gap-3 sm:gap-4">
       <Telegram as={as} />
+      <Claude as={as} />
       <Patrones as={as} />
       <Cuenta as={as} />
       <Marcador as={as} />

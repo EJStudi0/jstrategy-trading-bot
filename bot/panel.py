@@ -128,6 +128,21 @@ def _telegram(bot, d: dict) -> dict:
     raise ValueError("paso desconocido")
 
 
+def _claude(bot, d: dict) -> dict:
+    """Poner, comprobar o quitar la clave de Claude. La clave llega en el cuerpo y no se devuelve ni se registra."""
+    c = bot.claude
+    if c is None:
+        raise ValueError("La conexión con Claude no está disponible en este arranque")
+    paso = d.get("paso")
+    if paso == "clave":
+        return c.poner_clave(d.get("clave"))
+    if paso == "comprobar":
+        return c.comprobar()
+    if paso == "quitar":
+        return c.quitar()
+    raise ValueError("paso desconocido")
+
+
 def construir_app(bot, token: str, dir_centinela: Optional[str] = None):
     dir_centinela = dir_centinela or puente_centinela.DIR_ESTADO
     # Los tipos de FastAPI se importan arriba, a nivel de módulo: con las anotaciones
@@ -241,6 +256,7 @@ def construir_app(bot, token: str, dir_centinela: Optional[str] = None):
         with bot.lock:
             i = bot.asistente.instantanea(dict(bot.precios))
             i["telegram"] = bot.telegram.estado() if bot.telegram else {"configurado": False, "bot": None, "codigo": None}
+            i["claude"] = bot.claude.estado() if bot.claude else {"configurada": False, "saldo": None, "comprobada": None}
             return JSONResponse(i, headers=sin_cache)
 
     @app.post("/api/asistente/{accion}", dependencies=[Depends(exigir_token)])
@@ -250,6 +266,8 @@ def construir_app(bot, token: str, dir_centinela: Optional[str] = None):
         try:
             if accion == "telegram":   # habla con Telegram: fuera del candado, para no parar al bot
                 return JSONResponse(_telegram(bot, d), headers=sin_cache)
+            if accion == "claude":     # habla con Claude: también fuera del candado
+                return JSONResponse(_claude(bot, d), headers=sin_cache)
             with bot.lock:
                 precios = dict(bot.precios)
                 if accion == "abrir":

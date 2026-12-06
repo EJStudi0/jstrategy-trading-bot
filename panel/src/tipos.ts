@@ -271,6 +271,14 @@ export interface PrefsTelegram {
   resumen: boolean;
 }
 
+/** Clave de Claude para el agente: solo si está y si la cuenta tiene saldo. La clave no viaja nunca. */
+export interface EstadoClaude {
+  configurada: boolean;
+  /** null = sin comprobar; false = la clave vale pero la cuenta no tiene saldo (faltan los créditos). */
+  saldo: boolean | null;
+  comprobada: string | null;
+}
+
 export interface EstadoTelegram {
   configurado: boolean;
   bot: string | null;
@@ -350,6 +358,7 @@ export interface Asistente {
   niveles?: NivelPrecio[];
   prefs?: PrefsAsistente;
   telegram?: EstadoTelegram;
+  claude?: EstadoClaude;
 }
 
 /** Lo que se manda para abrir una operación a mano. */
